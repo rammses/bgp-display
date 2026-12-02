@@ -10,7 +10,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
     Frame,
 };
 
@@ -29,10 +29,11 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
 // ─── Router list (left panel) ─────────────────────────────────────────────────
 
 fn draw_router_list(f: &mut Frame, app: &mut App, area: Rect) {
-    let items: Vec<ListItem> = app
-        .routers
+    let order = app.dashboard_router_order();
+    let items: Vec<ListItem> = order
         .iter()
-        .map(|r| {
+        .map(|&index| {
+            let r = &app.routers[index];
             let (dot, dot_style) = match app.router_status.get(&r.id) {
                 Some(ConnectionStatus::Connected) => ("●", Style::default().fg(C_ESTABLISHED)),
                 Some(ConnectionStatus::Connecting) => ("◌", Style::default().fg(C_WARN)),
@@ -59,7 +60,15 @@ fn draw_router_list(f: &mut Frame, app: &mut App, area: Rect) {
         .highlight_style(Style::default().fg(C_SELECTED).add_modifier(Modifier::BOLD))
         .highlight_symbol("▶ ");
 
-    f.render_stateful_widget(list, area, &mut app.router_list_state);
+    let selected = app
+        .router_list_state
+        .selected()
+        .and_then(|index| order.iter().position(|&candidate| candidate == index));
+    let mut state = ListState::default()
+        .with_offset(app.router_list_state.offset())
+        .with_selected(selected);
+    f.render_stateful_widget(list, area, &mut state);
+    *app.router_list_state.offset_mut() = state.offset();
 }
 
 // ─── Router summary (right panel) ────────────────────────────────────────────

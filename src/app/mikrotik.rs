@@ -2104,6 +2104,78 @@ mod tests {
     }
 
     #[test]
+    fn mikrotik_editor_saves_to_current_project_during_discovery() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let (mut app, mut rx) = app();
+        app.current_tab = ActiveTab::Routers;
+        let project = crate::router::Project::new("test");
+        let project_id = project.id;
+        app.router_db
+            .as_ref()
+            .unwrap()
+            .upsert_project(&project)
+            .unwrap();
+        app.projects.push(project);
+        app.active_project = Some(project_id);
+        app.editor_start_add();
+        let id = app.editor_draft.as_ref().unwrap().id;
+        app.editor_field = 5;
+        app.editor_buf = "MikroTik".into();
+        app.editor_commit_and_advance();
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            FetchRequest::ProbeMikroTikEditor(..)
+        ));
+        crate::app::handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        assert!(app.editor_draft.is_none());
+        assert!(app.editor_instance_request.is_none());
+        let db = app.router_db.as_ref().unwrap();
+        let routers = db.load_all().unwrap();
+        assert!(routers
+            .iter()
+            .any(|router| router.id == id && router.mikrotik_instance.is_none()));
+        let projects = db.load_projects().unwrap();
+        assert_eq!(projects[0].router_ids, vec![id]);
+        let reopened = App::new(
+            AppConfig {
+                routers,
+                projects,
+                selected_project: Some(project_id),
+                ..AppConfig::default()
+            },
+            RouterDb::in_memory().unwrap(),
+        );
+        assert_eq!(reopened.routers[0].id, id);
+    }
+
+    #[test]
+    fn router_editor_keeps_draft_and_rolls_back_if_project_save_fails() {
+        let (mut app, mut rx) = app();
+        let project = crate::router::Project::new("missing from database");
+        app.active_project = Some(project.id);
+        app.projects.push(project);
+        app.editor_start_add();
+        let id = app.editor_draft.as_ref().unwrap().id;
+        app.editor_field = 5;
+        app.editor_buf = "Cisco".into();
+        app.editor_commit_and_advance();
+
+        assert_eq!(app.editor_draft.as_ref().unwrap().id, id);
+        assert!(!app.all_routers.iter().any(|router| router.id == id));
+        assert!(app
+            .router_db
+            .as_ref()
+            .unwrap()
+            .load_all()
+            .unwrap()
+            .is_empty());
+        assert!(app.projects[0].router_ids.is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn mikrotik_editor_probes_unsaved_destination_and_requires_confirmation() {
         use crossterm::event::KeyCode;
 
@@ -2122,8 +2194,6 @@ mod tests {
         assert_eq!(config.hostname, "new.example");
         assert_eq!(config.username, "test-user");
         assert_eq!(app.editor_instance_request, Some(request));
-        app.editor_commit_and_advance();
-        assert!(app.editor_draft.is_some());
         app.editor_instance_request = None;
         app.editor_instances = Some(Ok((true, vec![])));
         app.editor_offer_instance_creation();

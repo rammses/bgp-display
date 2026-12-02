@@ -169,7 +169,7 @@ fn draw_edit_form(f: &mut Frame, app: &App, area: Rect) {
                         ),
                         Some(Err(error)) => format!("    {error}  F5: retry"),
                         None if app.editor_instance_request.is_some() => {
-                            "    Retrieving BGP instances…".into()
+                            "    Retrieving BGP instances… Enter: save now".into()
                         }
                         None => {
                             let names = app.editor_mikrotik_instances(d);
@@ -237,7 +237,13 @@ fn draw_help_bar(f: &mut Frame, app: &App, area: Rect) {
             ),
             Span::raw("  "),
             key_span("Tab/Enter"),
-            hint_span(":next field  "),
+            hint_span(
+                if app.editor_field == 7 && app.editor_instance_creation.is_none() {
+                    ":save  "
+                } else {
+                    ":next field  "
+                },
+            ),
             key_span("Shift-Tab"),
             hint_span(":prev field  "),
             key_span("Esc"),

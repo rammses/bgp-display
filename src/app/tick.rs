@@ -17,6 +17,31 @@ impl App {
             .and_then(|i| self.routers.get(i))
     }
 
+    pub(crate) fn dashboard_router_order(&self) -> Vec<usize> {
+        let mut order: Vec<_> = (0..self.routers.len()).collect();
+        order.sort_by_cached_key(|&index| self.routers[index].name.to_lowercase());
+        order
+    }
+
+    pub(crate) fn navigate_dashboard_routers(&mut self, forward: bool) {
+        let order = self.dashboard_router_order();
+        if order.is_empty() {
+            return;
+        }
+        let selected = self
+            .router_list_state
+            .selected()
+            .and_then(|index| order.iter().position(|&candidate| candidate == index));
+        let next = match (selected, forward) {
+            (Some(index), true) => (index + 1) % order.len(),
+            (Some(index), false) => (index + order.len() - 1) % order.len(),
+            (None, true) => 0,
+            (None, false) => order.len() - 1,
+        };
+        self.router_list_state.select(Some(order[next]));
+        self.reload_selected_router();
+    }
+
     pub fn connection_status(&self) -> ConnectionStatus {
         self.selected_router()
             .and_then(|r| self.router_status.get(&r.id))

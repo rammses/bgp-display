@@ -796,17 +796,7 @@ pub fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
 
 fn navigate_up(app: &mut App) {
     match app.current_tab {
-        ActiveTab::Dashboard => {
-            if app.routers.is_empty() {
-                return;
-            }
-            let next = match app.router_list_state.selected() {
-                Some(0) | None => app.routers.len() - 1,
-                Some(i) => i - 1,
-            };
-            app.router_list_state.select(Some(next));
-            app.reload_selected_router();
-        }
+        ActiveTab::Dashboard => app.navigate_dashboard_routers(false),
         ActiveTab::Peers => {
             if app.peer_indices.is_empty() {
                 return;
@@ -890,17 +880,7 @@ fn navigate_up(app: &mut App) {
 
 fn navigate_down(app: &mut App) {
     match app.current_tab {
-        ActiveTab::Dashboard => {
-            if app.routers.is_empty() {
-                return;
-            }
-            let next = match app.router_list_state.selected() {
-                Some(i) => (i + 1) % app.routers.len(),
-                None => 0,
-            };
-            app.router_list_state.select(Some(next));
-            app.reload_selected_router();
-        }
+        ActiveTab::Dashboard => app.navigate_dashboard_routers(true),
         ActiveTab::Peers => {
             if app.peer_indices.is_empty() {
                 return;

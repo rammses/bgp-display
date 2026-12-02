@@ -45,6 +45,7 @@ impl App {
     pub fn editor_delete_selected(&mut self) {
         if let Some(idx) = self.editor_list_state.selected() {
             if idx < self.routers.len() {
+                let selected_id = self.selected_router().map(|router| router.id);
                 let native_id = (self.routers[idx].vendor == RouterVendor::MikroTik)
                     .then_some(self.routers[idx].id);
                 if let Some(id) = native_id {
@@ -59,20 +60,17 @@ impl App {
                 self.db_delete(removed.id);
                 let msg = format!("Router '{}' removed", removed.name);
                 self.conn_log(msg);
-                if self.routers.is_empty() {
-                    self.editor_list_state.select(None);
-                } else {
-                    self.editor_list_state
-                        .select(Some(idx.min(self.routers.len() - 1)));
-                }
-                self.set_status(format!("Deleted '{}' — saved to DB", removed.name));
-                if native_id.is_some() {
-                    self.router_list_state.select(
-                        (!self.routers.is_empty())
-                            .then_some(idx.min(self.routers.len().saturating_sub(1))),
-                    );
+                let fallback = (!self.routers.is_empty())
+                    .then_some(idx.min(self.routers.len().saturating_sub(1)));
+                self.editor_list_state.select(fallback);
+                let selected = selected_id
+                    .and_then(|id| self.routers.iter().position(|router| router.id == id))
+                    .or(fallback);
+                self.router_list_state.select(selected);
+                if self.selected_router().map(|router| router.id) != selected_id {
                     self.reload_selected_router();
                 }
+                self.set_status(format!("Deleted '{}' — saved to DB", removed.name));
             }
         }
     }
@@ -84,13 +82,8 @@ impl App {
     }
 
     pub fn editor_commit_and_advance(&mut self) {
-        if self.editor_field == 7 {
-            if self.editor_instance_request.is_some() {
-                return;
-            }
-            if matches!(self.editor_instances, Some(Ok((true, _)))) {
-                self.editor_buf.clear();
-            }
+        if self.editor_field == 7 && matches!(self.editor_instances, Some(Ok((true, _)))) {
+            self.editor_buf.clear();
         }
         let Some(draft) = self.editor_draft.as_mut() else {
             return;
@@ -228,8 +221,32 @@ impl App {
     }
 
     fn editor_persist_draft(&mut self) {
+        let Some(draft) = self.editor_draft.as_ref() else {
+            return;
+        };
+        let is_new = !self.all_routers.iter().any(|r| r.id == draft.id);
+        let project_index = self
+            .projects
+            .iter()
+            .position(|project| is_new && self.active_project == Some(project.id));
+        let Some(db) = self.router_db.as_ref() else {
+            self.set_status("Could not save router. The database is unavailable.");
+            return;
+        };
+        let result = match project_index {
+            Some(index) => db.upsert_with_project(draft, self.projects[index].id),
+            None => db.upsert(draft),
+        };
+        if let Err(error) = result {
+            tracing::warn!(%error, "router save failed");
+            self.set_status("Could not save router. Check the database log and retry.");
+            return;
+        }
         self.editor_reset_instance_probe();
         if let Some(draft) = self.editor_draft.take() {
+            if let Some(index) = project_index {
+                self.projects[index].router_ids.push(draft.id);
+            }
             let native_involved = draft.vendor == RouterVendor::MikroTik
                 || self
                     .all_routers
@@ -256,8 +273,6 @@ impl App {
                 }
                 self.conn_log(format!("Router '{name}' added"));
             }
-            // Auto-persist to encrypted DB immediately
-            self.db_upsert(&draft);
             if native_involved {
                 self.send_fetch(FetchRequest::UpdateNativeRegistration(draft.clone()));
                 self.request_refresh_ids(vec![draft.id]);
@@ -272,14 +287,6 @@ impl App {
     }
 
     // ── DB write helpers ──────────────────────────────────────────────────────
-
-    fn db_upsert(&self, r: &RouterConfig) {
-        if let Some(db) = self.router_db.as_ref() {
-            if let Err(e) = db.upsert(r) {
-                eprintln!("warn: db upsert failed for '{}': {e}", r.name);
-            }
-        }
-    }
 
     fn db_delete(&self, id: Uuid) {
         if let Some(db) = self.router_db.as_ref() {

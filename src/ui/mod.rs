@@ -568,6 +568,50 @@ mod native_tests {
     use ratatui::{backend::TestBackend, Terminal};
 
     #[test]
+    fn dashboard_sorts_router_names_and_navigates_in_display_order() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let routers: Vec<_> = ["Zulu", "alpha", "Beta"]
+            .into_iter()
+            .map(|name| RouterConfig {
+                name: name.into(),
+                ..RouterConfig::default()
+            })
+            .collect();
+        let mut app = App::new(
+            AppConfig {
+                routers: routers.clone(),
+                ..AppConfig::default()
+            },
+            RouterDb::in_memory().unwrap(),
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(120)
+            .flat_map(|row| row.iter().take(30).map(|cell| cell.symbol()))
+            .collect();
+        assert!(rendered.find("alpha").unwrap() < rendered.find("Beta").unwrap());
+        assert!(rendered.find("Beta").unwrap() < rendered.find("Zulu").unwrap());
+        assert_eq!(app.selected_router().unwrap().id, routers[0].id);
+
+        crate::app::handle_key(&mut app, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.selected_router().unwrap().id, routers[1].id);
+        crate::app::handle_key(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.selected_router().unwrap().id, routers[0].id);
+        assert_eq!(app.routers, routers);
+        assert_eq!(app.all_routers, routers);
+
+        app.router_list_state.select(Some(2));
+        app.editor_list_state.select(Some(2));
+        app.editor_delete_selected();
+        assert_eq!(app.selected_router().unwrap().id, routers[1].id);
+    }
+
+    #[test]
     fn mikrotik_final_001_known_negative_style_is_not_unknown_or_established() {
         let observed = serde_json::from_str::<crate::bgp::BgpState>("\"NotEstablished\"").unwrap();
         assert_eq!(state_style(&observed).fg, Some(C_ERROR));

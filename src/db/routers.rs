@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use rusqlite::params;
 
 use super::crypto::{decrypt, encrypt};
@@ -115,6 +115,23 @@ impl RouterDb {
                 r.mikrotik_instance,
             ],
         )?;
+        Ok(())
+    }
+
+    pub(crate) fn upsert_with_project(
+        &self,
+        router: &RouterConfig,
+        project_id: uuid::Uuid,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.upsert(router)?;
+        let rows = tx.execute(
+            "INSERT INTO project_routers (project_id, router_id)
+             SELECT id, ?1 FROM projects WHERE id = ?2",
+            params![router.id.to_string(), project_id.to_string()],
+        )?;
+        ensure!(rows == 1, "project no longer exists");
+        tx.commit()?;
         Ok(())
     }
 
