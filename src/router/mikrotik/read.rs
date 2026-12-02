@@ -302,9 +302,22 @@ fn read_script(request: Uuid, menu: NativeMenu) -> String {
             .map(|key| ros_string(key))
             .collect::<Vec<_>>()
             .join(";");
-        (format!(
-            ":local mtdata [:toarray \"\"]; :foreach mtrow in=[{command}] do={{ :local mtitem [:toarray \"\"]; :foreach mtkey,mtvalue in=$mtrow do={{ :foreach mtallowed in={{{keys}}} do={{ :if ($mtkey=$mtallowed) do={{ :set ($mtitem->$mtkey) $mtvalue }} }} }}; :set mtdata ($mtdata,{{$mtitem}}) }}; "
-        ), "$mtdata")
+        // RouterOS 7.24 omits the false dynamic flag from static connections.
+        // Confirm those IDs through the menu's documented dynamic predicate.
+        let (static_lookup, static_flag) = if menu == NativeMenu::Connections {
+            (
+                r#":local mtstatic [:toarray ""]; :foreach mtid in=[/routing/bgp/connection/find where !dynamic] do={ :set ($mtstatic->[:tostr $mtid]) true }; "#,
+                r#":local mtid [:tostr ($mtitem->".id")]; :if (([:typeof ($mtitem->"dynamic")]="nothing") && (($mtstatic->$mtid)=true)) do={ :set ($mtitem->"dynamic") false }; "#,
+            )
+        } else {
+            ("", "")
+        };
+        (
+            format!(
+                r#"{static_lookup}:local mtdata [:toarray ""]; :foreach mtrow in=[{command}] do={{ :local mtitem [:toarray ""]; :foreach mtkey,mtvalue in=$mtrow do={{ :foreach mtallowed in={{{keys}}} do={{ :if ($mtkey=$mtallowed) do={{ :set ($mtitem->$mtkey) $mtvalue }} }} }}; {static_flag}:set mtdata ($mtdata,{{$mtitem}}) }}; "#
+            ),
+            "$mtdata",
+        )
     };
     format!("{prefix}:local mtresult {{\"request\"={request};\"ok\"=true;\"data\"={data}}}; :put [:serialize value=$mtresult to=json options=json.no-string-conversion]")
 }
@@ -1245,6 +1258,17 @@ mod tests {
                     && row.read_only_reason.is_none()));
             }
         }
+    }
+
+    #[test]
+    fn mikrotik_connection_read_confirms_omitted_static_flag_by_item_id() {
+        let script = read_script(Uuid::nil(), NativeMenu::Connections);
+        assert!(script.contains("/routing/bgp/connection/find where !dynamic"));
+        assert!(script.contains(r#":local mtid [:tostr ($mtitem->".id")]"#));
+        assert!(script.contains(
+            r#"(([:typeof ($mtitem->"dynamic")]="nothing") && (($mtstatic->$mtid)=true))"#
+        ));
+        assert!(!read_script(Uuid::nil(), NativeMenu::Sessions).contains("mtstatic"));
     }
 
     #[test]

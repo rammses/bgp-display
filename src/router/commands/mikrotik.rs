@@ -902,7 +902,7 @@ fn creation_secret_assignment(secret: &SecretChange) -> String {
 }
 
 fn selector(target: &NativeConnectionRef) -> String {
-    format!(":local mtids [/routing/bgp/connection/find where name={} instance={}]; :if ([:len $mtids]!=1) do={{ :error \"target-count\" }}; :local mttarget [:pick $mtids 0]; :if ([:tostr $mttarget]!={}) do={{ :error \"target-id\" }}; ",ros_string(&target.name),ros_string(&target.instance),ros_string(&target.observed_id))
+    format!(":local mtids [/routing/bgp/connection/find where !dynamic and name={} and instance={}]; :if ([:len $mtids]!=1) do={{ :error \"target-count\" }}; :local mttarget [:pick $mtids 0]; :if ([:tostr $mttarget]!={}) do={{ :error \"target-id\" }}; ",ros_string(&target.name),ros_string(&target.instance),ros_string(&target.observed_id))
 }
 
 fn envelope(request: Uuid, data: &str) -> String {
@@ -933,7 +933,7 @@ fn secret_verification_script(preview: &NativePreview) -> Result<Option<String>>
     if matches!(secret, SecretChange::Keep) {
         return Ok(None);
     }
-    let select=target.map(selector).unwrap_or_else(||format!(":local mtids [/routing/bgp/connection/find where name={} instance={}]; :if ([:len $mtids]!=1) do={{ :error \"target-count\" }}; :local mttarget [:pick $mtids 0]; ",ros_string(name),ros_string(&preview.instance)));
+    let select=target.map(selector).unwrap_or_else(||format!(":local mtids [/routing/bgp/connection/find where !dynamic and name={} and instance={}]; :if ([:len $mtids]!=1) do={{ :error \"target-count\" }}; :local mttarget [:pick $mtids 0]; ",ros_string(name),ros_string(&preview.instance)));
     let expected = match secret {
         SecretChange::Replace(v) => ros_string(v),
         SecretChange::Clear => ros_string(""),

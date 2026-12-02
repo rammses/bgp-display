@@ -189,17 +189,16 @@ fn draw_right_panel(f: &mut Frame, app: &App, area: Rect) {
         .selected_router()
         .is_some_and(|r| r.vendor == crate::router::RouterVendor::MikroTik)
     {
-        let mut lines = vec![
-            Line::from("Native neighbors / ordered filters — explicit review (e)"),
-            Line::from("Config navigation uses this displayed snapshot only."),
-            Line::from("Audit: nested/other-protocol filter consumers unknown."),
-            Line::from("Advertisements / MTU unavailable; no hidden probes."),
-        ];
+        let router = app.selected_router();
+        let explicit_instance = router
+            .and_then(|router| router.mikrotik_instance.as_deref())
+            .is_some_and(|name| !name.trim().is_empty());
+        let mut lines = vec![Line::from(if explicit_instance {
+            "Select a connection or filter chain and press e to edit."
+        } else {
+            "Set BGP Instance in Routers to enable configuration changes."
+        })];
         if let Some((source, target)) = app.displayed_native_target() {
-            lines.push(Line::from(format!(
-                "Source generation: {}",
-                source.generation
-            )));
             lines.push(Line::from(crate::router::mikrotik::presentation_text(
                 &match target {
                     crate::app::NativeConfigTarget::Connection(connection) => format!(
@@ -220,7 +219,22 @@ fn draw_right_panel(f: &mut Frame, app: &App, area: Rect) {
                     }
                 },
             )));
+            if let crate::app::NativeConfigTarget::Connection(connection) = target {
+                if let Some(reason) = source
+                    .peers
+                    .iter()
+                    .find(|row| row.connection.as_ref() == Some(connection))
+                    .and_then(|row| row.read_only_reason.as_deref())
+                {
+                    lines.push(Line::from(crate::router::mikrotik::presentation_text(
+                        reason,
+                    )));
+                }
+            }
             if let crate::app::NativeConfigTarget::Chain(chain) = target {
+                lines.push(Line::from(
+                    "Audit: nested and other-protocol filter consumers are unknown.",
+                ));
                 lines.extend(
                     crate::router::mikrotik::filter::known_filter_consumers(source, chain)
                         .into_iter()
@@ -238,7 +252,7 @@ fn draw_right_panel(f: &mut Frame, app: &App, area: Rect) {
         let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Native source (read-only) "),
+                .title(" MikroTik configuration "),
         );
         f.render_widget(paragraph, area);
         return;

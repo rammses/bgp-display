@@ -171,9 +171,7 @@ impl App {
         match self.displayed_native_target().map(|(_, target)| target) {
             Some(NativeConfigTarget::Connection(_)) => self.open_native_edit(),
             Some(NativeConfigTarget::Chain(_)) => self.open_native_filter(),
-            None => self.set_status(
-                "Select a native connection source row; text/IP is not an authorization target",
-            ),
+            None => self.set_status("Select a BGP connection or filter chain to edit"),
         }
     }
 
