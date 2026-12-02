@@ -1,5 +1,6 @@
 use super::{
-    apply_buf_to_draft, editor_field_value, App, ConfirmAction, EditorMode, EDITOR_NFIELDS,
+    apply_buf_to_draft, editor_field_value, editor_field_visible, App, ConfirmAction,
+    EditorInstanceCreation, EditorMode, EDITOR_NFIELDS,
 };
 use crate::events::FetchRequest;
 use crate::router::{RouterConfig, RouterVendor};
@@ -9,6 +10,7 @@ impl App {
     // ── Router editor ─────────────────────────────────────────────────────────
 
     pub fn editor_start_add(&mut self) {
+        self.editor_reset_instance_probe();
         self.editor_draft = Some(RouterConfig::default());
         self.editor_field = 0;
         self.editor_buf = String::new();
@@ -22,6 +24,7 @@ impl App {
                 let draft = router.clone();
                 self.editor_buf = editor_field_value(&draft, 0);
                 self.editor_field = 0;
+                self.editor_reset_instance_probe();
                 self.editor_draft = Some(draft);
                 self.editor_mode = EditorMode::EditField;
                 self.set_status(
@@ -81,22 +84,25 @@ impl App {
     }
 
     pub fn editor_commit_and_advance(&mut self) {
-        if let Some(draft) = self.editor_draft.as_mut() {
-            apply_buf_to_draft(draft, self.editor_field, &self.editor_buf.clone());
-        }
-        if self.editor_field + 1 < EDITOR_NFIELDS {
-            self.editor_field += 1;
-            if self.editor_field == 7
-                && self
-                    .editor_draft
-                    .as_ref()
-                    .is_some_and(|r| r.vendor != RouterVendor::MikroTik)
-            {
-                self.editor_persist_draft();
+        if self.editor_field == 7 {
+            if self.editor_instance_request.is_some() {
                 return;
             }
-            if let Some(draft) = self.editor_draft.as_ref() {
-                self.editor_buf = editor_field_value(draft, self.editor_field);
+            if matches!(self.editor_instances, Some(Ok((true, _)))) {
+                self.editor_buf.clear();
+            }
+        }
+        let Some(draft) = self.editor_draft.as_mut() else {
+            return;
+        };
+        apply_buf_to_draft(draft, self.editor_field, &self.editor_buf);
+        if let Some(field) = (self.editor_field + 1..EDITOR_NFIELDS)
+            .find(|&field| editor_field_visible(&draft.vendor, field))
+        {
+            self.editor_field = field;
+            self.editor_buf = editor_field_value(draft, field);
+            if field == 7 {
+                self.editor_probe_instances();
             }
         } else {
             self.editor_persist_draft();
@@ -104,18 +110,125 @@ impl App {
     }
 
     pub fn editor_commit_and_retreat(&mut self) {
-        if let Some(draft) = self.editor_draft.as_mut() {
-            apply_buf_to_draft(draft, self.editor_field, &self.editor_buf.clone());
+        self.editor_reset_instance_probe();
+        let Some(draft) = self.editor_draft.as_mut() else {
+            return;
+        };
+        apply_buf_to_draft(draft, self.editor_field, &self.editor_buf);
+        if let Some(field) = (0..self.editor_field)
+            .rev()
+            .find(|&field| editor_field_visible(&draft.vendor, field))
+        {
+            self.editor_field = field;
+            self.editor_buf = editor_field_value(draft, field);
         }
-        if self.editor_field > 0 {
-            self.editor_field -= 1;
-            if let Some(draft) = self.editor_draft.as_ref() {
-                self.editor_buf = editor_field_value(draft, self.editor_field);
+    }
+
+    pub(crate) fn editor_reset_instance_probe(&mut self) {
+        self.editor_instance_request = None;
+        self.editor_instances = None;
+        self.editor_instance_creation = None;
+    }
+
+    pub(crate) fn editor_probe_instances(&mut self) {
+        let Some(draft) = self.editor_draft.as_ref().filter(|r| {
+            r.vendor == RouterVendor::MikroTik && !r.hostname.is_empty() && !r.username.is_empty()
+        }) else {
+            return;
+        };
+        let request = Uuid::new_v4();
+        let sent = self.fetch_tx.as_ref().is_some_and(|tx| {
+            tx.send(FetchRequest::ProbeMikroTikEditor(
+                request,
+                Box::new(draft.clone()),
+            ))
+            .is_ok()
+        });
+        self.editor_instance_request = sent.then_some(request);
+        self.editor_instances =
+            (!sent).then(|| Err("Router discovery service is unavailable.".into()));
+    }
+
+    pub(crate) fn editor_cycle_instance(&mut self, forward: bool) {
+        let Some(Ok((_, names))) = self
+            .editor_instances
+            .as_ref()
+            .filter(|result| matches!(result, Ok((_, names)) if !names.is_empty()))
+        else {
+            return;
+        };
+        let current = names.iter().position(|name| name == &self.editor_buf);
+        let index = match (current, forward) {
+            (Some(index), true) => (index + 1) % names.len(),
+            (Some(index), false) => (index + names.len() - 1) % names.len(),
+            (None, true) => 0,
+            (None, false) => names.len() - 1,
+        };
+        self.editor_buf.clone_from(&names[index]);
+    }
+
+    pub(crate) fn editor_offer_instance_creation(&mut self) {
+        if matches!(self.editor_instances, Some(Ok((true, _)))) {
+            self.editor_instance_creation = Some(EditorInstanceCreation::Input(String::new()));
+        }
+    }
+
+    pub(crate) fn editor_instance_creation_key(&mut self, key: crossterm::event::KeyCode) {
+        use crossterm::event::KeyCode;
+
+        match (&mut self.editor_instance_creation, key) {
+            (Some(EditorInstanceCreation::Applying), _) => {}
+            (_, KeyCode::Esc) => self.editor_instance_creation = None,
+            (Some(EditorInstanceCreation::Input(input)), KeyCode::Char(c)) => input.push(c),
+            (Some(EditorInstanceCreation::Input(input)), KeyCode::Backspace) => {
+                input.pop();
             }
+            (Some(EditorInstanceCreation::Input(input)), KeyCode::Enter) => {
+                let values: Vec<_> = input.split_whitespace().collect();
+                if let [asn, router_id] = values.as_slice() {
+                    if let (Ok(asn), Ok(router_id)) =
+                        (asn.parse::<u32>(), router_id.parse::<std::net::Ipv4Addr>())
+                    {
+                        if asn != 0 && !router_id.is_unspecified() {
+                            self.editor_instance_creation =
+                                Some(EditorInstanceCreation::Review(asn, router_id));
+                            return;
+                        }
+                    }
+                }
+                self.set_status("Enter a nonzero ASN and an IPv4 router ID separated by a space");
+            }
+            (Some(EditorInstanceCreation::Review(asn, router_id)), KeyCode::Enter) => {
+                let Some(config) = self.editor_draft.clone() else {
+                    return;
+                };
+                let request = Uuid::new_v4();
+                let asn = *asn;
+                let router_id = *router_id;
+                let sent = self.fetch_tx.as_ref().is_some_and(|tx| {
+                    tx.send(FetchRequest::CreateMikroTikDefaultInstance {
+                        request,
+                        config: Box::new(config),
+                        asn,
+                        router_id,
+                    })
+                    .is_ok()
+                });
+                if sent {
+                    self.editor_instance_request = Some(request);
+                    self.editor_instance_creation = Some(EditorInstanceCreation::Applying);
+                } else {
+                    self.editor_instance_creation = None;
+                    self.editor_instances =
+                        Some(Err("Router configuration service is unavailable.".into()));
+                }
+            }
+            _ => {}
         }
     }
 
     fn editor_persist_draft(&mut self) {
+        self.editor_reset_instance_probe();
         if let Some(draft) = self.editor_draft.take() {
             let native_involved = draft.vendor == RouterVendor::MikroTik
                 || self

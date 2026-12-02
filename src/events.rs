@@ -21,6 +21,8 @@ pub enum AppEvent {
     BgpError(Uuid, String),
     NativeData(Uuid, Uuid, Box<crate::router::mikrotik::NativeDiscovery>),
     NativeError(Uuid, Uuid, String),
+    MikroTikEditorInstances(Uuid, Result<(bool, Vec<String>), String>),
+    MikroTikEditorCreated(Uuid, Result<(), String>),
     MikroTikApplied(crate::router::mikrotik::NativeReceipt),
     NativeRoutes(
         crate::app::NativeRouteRequest,
@@ -79,6 +81,13 @@ pub enum AppEvent {
 )]
 pub enum FetchRequest {
     ApplyMikroTik(crate::router::mikrotik::NativePreview),
+    ProbeMikroTikEditor(Uuid, Box<crate::router::RouterConfig>),
+    CreateMikroTikDefaultInstance {
+        request: Uuid,
+        config: Box<crate::router::RouterConfig>,
+        asn: u32,
+        router_id: std::net::Ipv4Addr,
+    },
     RefreshMikroTik {
         router_id: Uuid,
         request: Uuid,

@@ -1,5 +1,5 @@
 use crate::{
-    app::{App, EditorMode, EDITOR_FIELDS},
+    app::{editor_field_visible, App, EditorInstanceCreation, EditorMode, EDITOR_FIELDS},
     router::ConnectionStatus,
     ui::{C_BORDER, C_DIM, C_ERROR, C_ESTABLISHED, C_HEADER, C_SELECTED, C_WARN},
 };
@@ -81,7 +81,7 @@ fn draw_edit_form(f: &mut Frame, app: &App, area: Rect) {
 
     if let Some(d) = draft {
         for (i, field_label) in EDITOR_FIELDS.iter().enumerate() {
-            if i == 7 && d.vendor != crate::router::RouterVendor::MikroTik {
+            if !editor_field_visible(&d.vendor, i) {
                 continue;
             }
             let label = *field_label;
@@ -90,7 +90,10 @@ fn draw_edit_form(f: &mut Frame, app: &App, area: Rect) {
             let value: String = if is_active {
                 if i == 4 {
                     // Password: show bullets + cursor
-                    format!("{}▌", "●".repeat(app.editor_buf.len()))
+                    format!(
+                        "{}▌  (blank for SSH key · Ctrl-U clears)",
+                        "●".repeat(app.editor_buf.len())
+                    )
                 } else if i == 5 {
                     // Vendor: show current value + cycle hint
                     format!("{}  (Space to cycle)▌", app.editor_buf)
@@ -113,7 +116,7 @@ fn draw_edit_form(f: &mut Frame, app: &App, area: Rect) {
                     7 => d
                         .mikrotik_instance
                         .clone()
-                        .unwrap_or_else(|| "(discovery only)".into()),
+                        .unwrap_or_else(|| "(automatic monitoring)".into()),
                     _ => String::new(),
                 }
             };
@@ -137,6 +140,51 @@ fn draw_edit_form(f: &mut Frame, app: &App, area: Rect) {
                 Span::styled(" │ ", Style::default().fg(C_BORDER)),
                 Span::styled(value, value_style),
             ]));
+            if i == 7 {
+                let hint = if let Some(creation) = &app.editor_instance_creation {
+                    match creation {
+                        EditorInstanceCreation::Input(input) => format!("    Create default · Enter ASN and IPv4 router ID: {input}▌  (Esc: cancel)"),
+                        EditorInstanceCreation::Review(asn, router_id) => format!(
+                            "    Create default on {}:{}  AS {asn}  Router ID {router_id}  (Enter: confirm · Esc: cancel)",
+                            crate::router::mikrotik::presentation_text(&d.hostname), d.ssh_port
+                        ),
+                        EditorInstanceCreation::Applying => "    Creating and verifying default BGP instance…".into(),
+                    }
+                } else {
+                    match &app.editor_instances {
+                        Some(Ok((true, _))) => {
+                            "No BGP instances. F2: create default · Enter: use automatic discovery"
+                                .into()
+                        }
+                        Some(Ok((false, names))) if names.is_empty() => {
+                            "No usable main-table BGP instances. F5: retry".into()
+                        }
+                        Some(Ok((false, names))) => format!(
+                            "    Main-table instances  {}  (↑↓ to choose)",
+                            names
+                                .iter()
+                                .map(|name| crate::router::mikrotik::presentation_text(name))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        Some(Err(error)) => format!("    {error}  F5: retry"),
+                        None if app.editor_instance_request.is_some() => {
+                            "    Retrieving BGP instances…".into()
+                        }
+                        None => {
+                            let names = app.editor_mikrotik_instances(d);
+                            if names.is_empty() {
+                                String::new()
+                            } else {
+                                format!("    Main-table instances  {}", names.join(", "))
+                            }
+                        }
+                    }
+                };
+                if !hint.is_empty() {
+                    lines.push(Line::from(Span::styled(hint, Style::default().fg(C_DIM))));
+                }
+            }
             lines.push(Line::from(""));
         }
 

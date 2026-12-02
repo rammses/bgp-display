@@ -234,7 +234,7 @@ impl RegisteredSession {
 /// Mux-error retry is handled internally so callers never need to.
 pub struct SshSessionManager {
     sessions: Arc<RwLock<HashMap<Uuid, RegisteredSession>>>,
-    native_endpoints: Mutex<HashMap<NativeEndpoint, Arc<Mutex<()>>>>,
+    native_endpoints: Arc<Mutex<HashMap<NativeEndpoint, Arc<Mutex<()>>>>>,
 }
 
 impl SshSessionManager {
@@ -245,7 +245,15 @@ impl SshSessionManager {
             .collect();
         Arc::new(Self {
             sessions: Arc::new(RwLock::new(sessions)),
-            native_endpoints: Mutex::new(HashMap::new()),
+            native_endpoints: Arc::new(Mutex::new(HashMap::new())),
+        })
+    }
+
+    pub(crate) fn draft_session(&self, config: &RouterConfig) -> Arc<Self> {
+        let session = RegisteredSession::new(config.clone());
+        Arc::new(Self {
+            sessions: Arc::new(RwLock::new(HashMap::from([(config.id, session)]))),
+            native_endpoints: Arc::clone(&self.native_endpoints),
         })
     }
 

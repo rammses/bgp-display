@@ -93,6 +93,12 @@ pub const EDITOR_FIELDS: &[&str] = &[
     "VDOM",
     "BGP Instance",
 ];
+pub(crate) enum EditorInstanceCreation {
+    Input(String),
+    Review(u32, std::net::Ipv4Addr),
+    Applying,
+}
+
 pub const EDITOR_NFIELDS: usize = 8;
 
 // ─── Filter Mode ─────────────────────────────────────────────────────────────

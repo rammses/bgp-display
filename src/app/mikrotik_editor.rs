@@ -187,6 +187,13 @@ impl App {
                 router.vendor == RouterVendor::MikroTik,
                 "native editor requires MikroTik"
             );
+            ensure!(
+                router
+                    .mikrotik_instance
+                    .as_deref()
+                    .is_some_and(|name| !name.trim().is_empty()),
+                "Set BGP Instance in router settings to enable MikroTik configuration changes"
+            );
             let base = Arc::clone(
                 &self
                     .native_view

@@ -205,10 +205,7 @@ async fn mikrotik_acceptance_monitor_create_edit_filter_disable_delete() {
     let mut deleted = disabled.clone();
     deleted.connections.remove(2); // definitions deliberately survive deletion
 
-    let mut replies = vec![
-        Reply::Data(json!(initial.version)),
-        Reply::Data(json!(initial.instances)),
-    ];
+    let mut replies = monitoring_replies(&initial);
     replies.extend(monitoring_replies(&initial));
     for (before, states, after) in [
         (
@@ -234,9 +231,11 @@ async fn mikrotik_acceptance_monitor_create_edit_filter_disable_delete() {
     let (mut app, mut rx) = app(None);
     app.request_native_refresh(Uuid::nil());
     let discovery = refresh(&mut app, &mut rx, &io, &registration).await;
-    assert!(matches!(discovery, NativeDiscovery::Instances { names, .. } if names == ["blue"]));
-    assert!(app.current_summary.is_none());
-    assert!(app.rendered_config.contains("discovery only"));
+    assert!(
+        matches!(discovery, NativeDiscovery::Snapshot(snapshot) if snapshot.instance == "blue")
+    );
+    assert!(app.current_summary.is_some());
+    assert!(app.routers[0].mikrotik_instance.is_none());
     app.wizard_open_create();
     assert!(app.native_editor.is_none()); // no auto-select or instance creation
     for r in [&mut app.routers[0], &mut app.all_routers[0]] {
@@ -484,7 +483,7 @@ async fn mikrotik_acceptance_monitor_create_edit_filter_disable_delete() {
     app.execute_rollback(0);
     assert!(rx.try_recv().is_err());
     assert_eq!(io.mutation_attempts(), 10);
-    assert_eq!(io.seen_labels().len(), 181); // discovery + reads + exact guarded steps
+    assert_eq!(io.seen_labels().len(), 186); // monitoring reads and exact guarded steps
     assert_eq!(
         io.seen_labels()
             .into_iter()

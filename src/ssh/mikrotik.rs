@@ -160,7 +160,7 @@ impl NativeExecutor for NativeLease {
         // conversion happens later, with the actual std child already guarded.
         Box::pin(self.exec_with(
             command,
-            |mut cmd| cmd.as_std_mut().spawn(),
+            |cmd| spawn_with_key_fallback(cmd, |mut cmd| cmd.as_std_mut().spawn()),
             NativeLimits::PRODUCTION,
         ))
     }
@@ -201,11 +201,12 @@ fn native_process_command(config: &RouterConfig, command: &NativeCommand) -> Com
         "ControlPersist=600",
         "-o",
         if config.password.is_some() {
-            "PreferredAuthentications=password,keyboard-interactive"
+            "PreferredAuthentications=publickey,password,keyboard-interactive"
         } else {
             "BatchMode=yes"
         },
     ])
+    .arg("--")
     .arg(target)
     .arg(&command.script)
     .stdin(Stdio::null())
@@ -213,6 +214,30 @@ fn native_process_command(config: &RouterConfig, command: &NativeCommand) -> Com
     .stderr(Stdio::piped())
     .kill_on_drop(true);
     cmd
+}
+
+fn spawn_with_key_fallback<P>(
+    command: Command,
+    mut spawn: impl FnMut(Command) -> io::Result<P>,
+) -> io::Result<P> {
+    if command.as_std().get_program() != "sshpass" {
+        return spawn(command);
+    }
+
+    let mut key_only = Command::new("ssh");
+    key_only
+        .args(["-o", "BatchMode=yes"])
+        .args(command.as_std().get_args().skip(2))
+        .env_remove("SSHPASS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    match spawn(command) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => spawn(key_only),
+        result => result,
+    }
 }
 
 async fn collect_bounded<R: AsyncRead + Unpin>(reader: R, limit: usize) -> io::Result<Vec<u8>> {
@@ -927,10 +952,11 @@ mod tests {
                 "ControlPersist=600",
                 "-o",
                 if cfg.password.is_some() {
-                    "PreferredAuthentications=password,keyboard-interactive"
+                    "PreferredAuthentications=publickey,password,keyboard-interactive"
                 } else {
                     "BatchMode=yes"
                 },
+                "--",
                 "admin@reviewed.example",
                 ":put \"SENTINEL_MD5\"",
             ]);
@@ -945,6 +971,32 @@ mod tests {
             );
             assert!(cmd.get_kill_on_drop());
         }
+    }
+
+    #[test]
+    fn mikrotik_missing_sshpass_falls_back_to_key_without_forwarding_password() {
+        let config = RouterConfig {
+            password: Some("synthetic-unused-password".into()),
+            ..Default::default()
+        };
+        let mut attempts = 0;
+        let result = spawn_with_key_fallback(native_process_command(&config, &command()), |cmd| {
+            attempts += 1;
+            let cmd = cmd.as_std();
+            if attempts == 1 {
+                assert_eq!(cmd.get_program(), "sshpass");
+                return Err(io::Error::from(io::ErrorKind::NotFound));
+            }
+            assert_eq!(cmd.get_program(), "ssh");
+            assert_eq!(cmd.get_args().nth(1).unwrap(), "BatchMode=yes");
+            assert!(cmd
+                .get_envs()
+                .any(|(key, value)| key == "SSHPASS" && value.is_none()));
+            assert_eq!(cmd.get_args().last().unwrap(), ":put \"SENTINEL_MD5\"");
+            Ok(())
+        });
+        assert!(result.is_ok());
+        assert_eq!(attempts, 2);
     }
 
     #[tokio::test]

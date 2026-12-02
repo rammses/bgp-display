@@ -282,13 +282,15 @@ Add, edit, and delete routers. Changes persist immediately to the encrypted data
 | 5 | Password | SSH password (stored encrypted) |
 | 6 | Vendor | Press **Space** to cycle (see below) |
 | 7 | VDOM | Virtual domain name (FortiGate only) |
-| 8 | BGP Instance | MikroTik only; explicit existing main-table instance name; blank = discovery-only (not VDOM) |
+| 8 | BGP Instance | MikroTik only; existing main-table instance name. Leave blank for automatic monitoring. |
+
+Entering the MikroTik **BGP Instance** field retrieves instances from the draft SSH destination. Use ↑/↓ to choose or F5 to retry. When the router has no instances, Enter saves with automatic discovery, or F2 opens creation of a main-table instance named `default`. Supply the local ASN and IPv4 router ID, then review and confirm. RouterOS 7.24.7 is required for creation. In the Password field, Ctrl-U clears a saved password for key-only SSH.
 
 ### Vendor cycle (Space key on field 6)
 
 Cisco → VyOs → Cumulus → CitrixVpx → PfSense → FortiGate → A10 → MikroTik → Cisco
 
-The optional JSON import/export field is `mikrotik_instance`. Existing router entries without it remain discovery-only for MikroTik. A missing, renamed, disabled/unusable or non-main selected instance is an error, never permission to switch to another instance. Refresh, inspect candidates, and explicitly update the setting.
+The optional JSON import/export field is `mikrotik_instance`. With a blank field, monitoring opens the eligible instance named `default` or the sole eligible main-table instance. Router settings lists discovered candidates. If an explicit selection becomes unavailable, clear the field and save to rediscover instances.
 
 ### Routers shortcuts
 
@@ -576,7 +578,7 @@ The automated evidence exercises documentation-derived synthetic native transcri
 - Use **exactly 7.24.7**, including an installed channel suffix such as `7.24.7 (long-term)`. Other releases are unsupported; there is no guessed `7.x` compatibility range.
 - MikroTik's [7.24 Understanding BGP manual](https://manual.mikrotik.com/docs/7.24/user-guides/routing-and-networking-protocols/unicast/bgp/understanding-bgp) states BGP is **not supported on SMIPS** (hAP lite, hAP lite TC, hAP mini). This is a vendor-documented exclusion, not an app-tested model matrix. Applicability of other target models/architectures remains pending lab evidence.
 - Configure SSH using the existing system OpenSSH key/password workflow. Obtain operator authorization and backups **before any lab write**. Use secure credential channels, not source files, screenshots, issue text or command diagnostics.
-- In Routers (`6`), choose `MikroTik`. Leave **BGP Instance** blank to discover eligible main-table candidates, then enter an **explicit existing instance name**. The app does not auto-select the first result or create instances. Selected instance AS/router ID are observations, not guessed defaults.
+- In Routers (`6`), choose `MikroTik`. Leave **BGP Instance** blank for automatic monitoring. If several main-table instances are eligible and none is named `default`, choose one from the list shown in Routers. Enter an existing instance name explicitly before making configuration changes.
 - A main-table instance does **not** authorize every connection: direct routing-table/VRF settings and recursively inherited template scope must independently resolve to `main`. Non-main, contradictory, cyclic, ambiguous or unreadable inheritance is read-only. Those audit rows are excluded from selected-main peer totals/RIBs; do not rewrite their scope to make them editable.
 - Connections are identified by instance + name, observed menu-local item ID and snapshot generation. Sessions have separate IDs/names. Duplicate remote IPs or a session-name suffix cannot authorize a write. Missing/ambiguous session associations remain read-only runtime observations.
 

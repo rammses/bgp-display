@@ -23,8 +23,8 @@ pub use model::{
     NativePreview, NativeRead, NativeReceipt, NativeRecord, NativeRuleDraft, NativeRuleEdit,
     NativeWireError, Properties, ScopeEligibility, SecretChange,
 };
-pub(crate) use read::effective_local_as;
 pub use read::fetch_native;
+pub(crate) use read::{automatic_instance, effective_local_as, eligible_instance_names};
 #[cfg_attr(
     not(test),
     expect(
@@ -1798,6 +1798,23 @@ impl MikroTikBackend {
     pub async fn disconnect(&mut self) -> Result<()> {
         self.status = ConnectionStatus::Disconnected;
         Ok(())
+    }
+
+    pub(crate) async fn editor_instances(&self, request: Uuid) -> Result<(bool, Vec<String>)> {
+        let registration = self.resolve_registration().await?;
+        let lease = self.ssh.native_lease(&registration).await?;
+        read::editor_instances(&lease, request).await
+    }
+
+    pub(crate) async fn create_default_instance(
+        &self,
+        request: Uuid,
+        asn: u32,
+        router_id: std::net::Ipv4Addr,
+    ) -> Result<()> {
+        let registration = self.resolve_registration().await?;
+        let lease = self.ssh.native_lease(&registration).await?;
+        read::create_default_instance(&lease, request, asn, router_id).await
     }
 
     pub async fn discover(&self, request: Uuid, instance: Option<&str>) -> Result<NativeDiscovery> {

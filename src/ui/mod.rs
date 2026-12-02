@@ -135,7 +135,7 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect) {
 
     let title = Line::from(vec![
         Span::styled(" BGP Link Manager ", title_style),
-        Span::styled("v0.1.0", right_style),
+        Span::styled(concat!("v", env!("CARGO_PKG_VERSION")), right_style),
         Span::raw("  "),
         Span::styled(
             app.active_project_name()

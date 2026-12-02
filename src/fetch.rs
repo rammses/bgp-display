@@ -55,6 +55,31 @@ async fn handle_request(
     req: FetchRequest,
 ) {
     match req {
+        FetchRequest::CreateMikroTikDefaultInstance {
+            request,
+            config,
+            asn,
+            router_id,
+        } => {
+            use crate::router::mikrotik::MikroTikBackend;
+            let isolated = ssh.draft_session(&config);
+            let result = MikroTikBackend::new(&config, isolated)
+                .create_default_instance(request, asn, router_id)
+                .await
+                .map_err(|_| {
+                    "Creation could not be verified. F5: rediscover before retrying.".to_owned()
+                });
+            let _ = tx.send(AppEvent::MikroTikEditorCreated(request, result));
+        }
+        FetchRequest::ProbeMikroTikEditor(request, config) => {
+            use crate::router::mikrotik::MikroTikBackend;
+            let isolated = ssh.draft_session(&config);
+            let result = MikroTikBackend::new(&config, isolated)
+                .editor_instances(request)
+                .await
+                .map_err(|error| NativeReadFailure::classify(&error).message().to_owned());
+            let _ = tx.send(AppEvent::MikroTikEditorInstances(request, result));
+        }
         FetchRequest::ApplyMikroTik(preview) => {
             // Getting config does not authorize a new token: the backend always
             // acquires the ORIGINAL preview registration, including after queueing.
@@ -1069,9 +1094,13 @@ mod native_tests {
     async fn mikrotik_rev_002_service_success_and_stale_registration_keep_typed_event_path() {
         use crate::router::mikrotik::{fetch_native, test_support::*, NativeDiscovery};
         let request = Uuid::new_v4();
+        let mut inventory = documented_inventory();
+        inventory
+            .instances
+            .push(record(serde_json::json!({".id":"*12", "name":"green"})));
         let io = TranscriptExecutor::new(vec![
             Reply::Data(serde_json::json!("7.24.7")),
-            Reply::Data(serde_json::to_value(documented_inventory().instances).unwrap()),
+            Reply::Data(serde_json::to_value(inventory.instances).unwrap()),
         ]);
         let result = fetch_native(&io, &documented_registration(), request, None).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1082,7 +1111,7 @@ mod native_tests {
         assert_eq!(id, Uuid::nil());
         assert_eq!(event_request, request);
         assert!(
-            matches!(*discovery, NativeDiscovery::Instances { names, .. } if names == vec!["blue"])
+            matches!(*discovery, NativeDiscovery::Instances { names, .. } if names == vec!["blue", "green"])
         );
         let ssh = SshSessionManager::new(&[]);
         handle_request(

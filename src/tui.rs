@@ -133,6 +133,26 @@ async fn run_loop<B: ratatui::backend::Backend>(
             AppEvent::NativeError(id, request, error) => {
                 app.handle_native_error(id, request, error)
             }
+            AppEvent::MikroTikEditorCreated(request, result) => {
+                if app.editor_instance_request == Some(request) {
+                    app.editor_instance_request = None;
+                    app.editor_instance_creation = None;
+                    match result {
+                        Ok(()) => {
+                            app.editor_buf = "default".into();
+                            app.editor_instances = Some(Ok((false, vec!["default".into()])));
+                            app.set_status("Created and verified default BGP instance. Enter to save the router.");
+                        }
+                        Err(error) => app.editor_instances = Some(Err(error)),
+                    }
+                }
+            }
+            AppEvent::MikroTikEditorInstances(request, result) => {
+                if app.editor_instance_request == Some(request) {
+                    app.editor_instance_request = None;
+                    app.editor_instances = Some(result);
+                }
+            }
             AppEvent::NativeRoutes(request, routes) => app.handle_native_routes(request, routes),
             AppEvent::MikroTikApplied(receipt) => app.handle_native_receipt(receipt),
             AppEvent::RouteData(id, routes) => app.handle_route_data(id, routes),
@@ -213,6 +233,8 @@ fn event_name(ev: &AppEvent) -> &'static str {
         AppEvent::BgpError(..) => "BgpError",
         AppEvent::NativeData(..) => "NativeData",
         AppEvent::NativeError(..) => "NativeError",
+        AppEvent::MikroTikEditorInstances(..) => "MikroTikEditorInstances",
+        AppEvent::MikroTikEditorCreated(..) => "MikroTikEditorCreated",
         AppEvent::NativeRoutes(..) => "NativeRoutes",
         AppEvent::MikroTikApplied(..) => "MikroTikApplied",
         AppEvent::RouteData(..) => "RouteData",

@@ -15,6 +15,14 @@ pub fn extract_prefixlist_name_from_line(line: &str) -> Option<String> {
         .map(|s| s.trim_end_matches(':').to_string())
 }
 
+pub(crate) fn editor_field_visible(vendor: &RouterVendor, field: usize) -> bool {
+    match field {
+        6 => *vendor == RouterVendor::FortiGate,
+        7 => *vendor == RouterVendor::MikroTik,
+        _ => true,
+    }
+}
+
 pub fn editor_field_value(r: &RouterConfig, field: usize) -> String {
     match field {
         0 => r.name.clone(),
@@ -23,7 +31,7 @@ pub fn editor_field_value(r: &RouterConfig, field: usize) -> String {
         3 => r.username.clone(),
         4 => r.password.clone().unwrap_or_default(),
         5 => r.vendor.to_string(),
-        6 => r.vdom.clone().unwrap_or_default(),
+        6 if r.vendor == RouterVendor::FortiGate => r.vdom.clone().unwrap_or_default(),
         7 if r.vendor == RouterVendor::MikroTik => r.mikrotik_instance.clone().unwrap_or_default(),
         _ => String::new(),
     }
@@ -45,7 +53,7 @@ pub fn apply_buf_to_draft(draft: &mut RouterConfig, field: usize, buf: &str) {
         5 => {
             draft.vendor = RouterVendor::from_config_name(buf).unwrap_or(RouterVendor::Cisco);
         }
-        6 => {
+        6 if draft.vendor == RouterVendor::FortiGate => {
             draft.vdom = if buf.is_empty() {
                 None
             } else {

@@ -367,6 +367,13 @@ impl App {
         }
         let opened = (|| -> Result<NativeFilterEditorState> {
             let router = self.selected_router().context("select a native router")?;
+            ensure!(
+                router
+                    .mikrotik_instance
+                    .as_deref()
+                    .is_some_and(|name| !name.trim().is_empty()),
+                "Set BGP Instance in router settings to enable MikroTik configuration changes"
+            );
             let chain = match self.displayed_native_target().map(|(_, t)| t) {
                 Some(NativeConfigTarget::Chain(c)) => c.clone(),
                 _ => anyhow::bail!("select native chain metadata"),

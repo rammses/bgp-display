@@ -131,7 +131,10 @@ fn read_passphrase() -> Result<String> {
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(" v0.1.0", Style::default().fg(Color::DarkGray)),
+                Span::styled(
+                    concat!(" v", env!("CARGO_PKG_VERSION")),
+                    Style::default().fg(Color::DarkGray),
+                ),
             ]))
             .alignment(Alignment::Center);
             f.render_widget(title, inner[0]);

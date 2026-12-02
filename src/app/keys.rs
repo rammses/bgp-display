@@ -90,12 +90,22 @@ pub fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
 
     // ── Router editor captures all input while editing a field ────────────────
     if app.current_tab == ActiveTab::Routers && app.editor_mode == EditorMode::EditField {
+        if app.editor_instance_creation.is_some() {
+            app.editor_instance_creation_key(key.code);
+            return;
+        }
         match key.code {
             KeyCode::Esc => {
                 app.editor_mode = EditorMode::Browse;
+                app.editor_reset_instance_probe();
                 app.editor_draft = None;
                 app.editor_buf.clear();
                 app.set_status("Edit cancelled");
+            }
+            KeyCode::Char('u')
+                if app.editor_field == 4 && key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                app.editor_buf.clear();
             }
             KeyCode::Backspace => {
                 app.editor_buf.pop();
@@ -103,6 +113,10 @@ pub fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
             KeyCode::Tab => app.editor_commit_and_advance(),
             KeyCode::Enter => app.editor_commit_and_advance(),
             KeyCode::BackTab => app.editor_commit_and_retreat(),
+            KeyCode::Up if app.editor_field == 7 => app.editor_cycle_instance(false),
+            KeyCode::Down if app.editor_field == 7 => app.editor_cycle_instance(true),
+            KeyCode::F(5) if app.editor_field == 7 => app.editor_probe_instances(),
+            KeyCode::F(2) if app.editor_field == 7 => app.editor_offer_instance_creation(),
             // Vendor field (5): Space cycles through supported vendors.
             KeyCode::Char(' ') if app.editor_field == 5 => {
                 if let Some(draft) = app.editor_draft.as_mut() {

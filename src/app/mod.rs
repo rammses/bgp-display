@@ -30,6 +30,7 @@ mod types;
 mod wizard;
 mod wizard_keys;
 
+pub(crate) use helpers::editor_field_visible;
 pub(crate) use helpers::truncate_error;
 pub use helpers::{apply_buf_to_draft, editor_field_value};
 pub use keys::handle_key;
@@ -133,6 +134,9 @@ pub struct App {
     pub editor_field: usize,
     pub editor_buf: String,
     pub editor_draft: Option<RouterConfig>,
+    pub(crate) editor_instance_request: Option<Uuid>,
+    pub(crate) editor_instance_creation: Option<EditorInstanceCreation>,
+    pub(crate) editor_instances: Option<Result<(bool, Vec<String>), String>>,
 
     // Status bar
     pub status_message: Option<String>,
@@ -332,6 +336,9 @@ impl App {
             editor_field: 0,
             editor_buf: String::new(),
             editor_draft: None,
+            editor_instance_request: None,
+            editor_instance_creation: None,
+            editor_instances: None,
             status_message: None,
             tick_counter: 0,
             event_tx: None,

@@ -7,8 +7,8 @@ use crate::bgp::{
 };
 use crate::events::FetchRequest;
 use crate::router::mikrotik::{
-    presentation_text, MikroTikSnapshot, NativeDiscovery, NativePeerRow, NativeRead, NativeRecord,
-    ScopeEligibility,
+    automatic_instance, eligible_instance_names, presentation_text, MikroTikSnapshot,
+    NativeDiscovery, NativePeerRow, NativeRead, NativeRecord, ScopeEligibility,
 };
 use crate::router::{ConnectionStatus, RouterConfig, RouterVendor};
 use anyhow::{ensure, Context, Result};
@@ -658,7 +658,11 @@ impl App {
                     cache.snapshot = None;
                     cache.stale_reason = None;
                 }
+                self.bgp_cache.remove(&id);
+                self.router_status.insert(id, ConnectionStatus::Connected);
                 if self.selected_router().is_some_and(|r| r.id == id) {
+                    self.pending_native_view = None;
+                    self.has_pending_update = false;
                     self.reload_native_selected(id);
                 }
                 return;
@@ -668,7 +672,9 @@ impl App {
         if snapshot.router_id != id
             || snapshot.request != request
             || !matches_config(config, &snapshot.registration)
-            || selected_instance(config) != Some(snapshot.instance.as_str())
+            || selected_instance(config).or_else(|| {
+                automatic_instance(&eligible_instance_names(&snapshot.inventory.instances))
+            }) != Some(snapshot.instance.as_str())
         {
             return;
         }
@@ -684,12 +690,17 @@ impl App {
         let Some(cache) = self.native_cache.get_mut(&id) else {
             return;
         };
+        let same_scope = cache
+            .snapshot
+            .as_ref()
+            .is_some_and(|previous| previous.instance == snapshot.instance);
         if !cache.accept_snapshot(request, Arc::clone(&snapshot)) {
             return;
         }
         let last_routes = self
             .bgp_cache
             .get(&id)
+            .filter(|_| same_scope)
             .map(|c| c.routes.clone())
             .unwrap_or_default();
         let routes = match routes {
@@ -716,10 +727,17 @@ impl App {
             snapshot,
             config_targets: targets,
         };
-        if self.current_tab == ActiveTab::Config && self.native_view.is_some() {
+        if self.current_tab == ActiveTab::Config
+            && self
+                .native_view
+                .as_ref()
+                .is_some_and(|view| view.snapshot.instance == presentation.snapshot.instance)
+        {
             self.pending_native_view = Some(presentation);
             self.has_pending_update = true;
         } else {
+            self.pending_native_view = None;
+            self.has_pending_update = false;
             self.apply_native_presentation(presentation);
         }
     }
@@ -787,6 +805,33 @@ impl App {
         self.update_config_filter();
     }
 
+    pub(crate) fn editor_mikrotik_instances(&self, draft: &RouterConfig) -> Vec<String> {
+        let Some(saved) = self.all_routers.iter().find(|router| router.id == draft.id) else {
+            return Vec::new();
+        };
+        if saved.vendor != RouterVendor::MikroTik
+            || saved.hostname != draft.hostname
+            || saved.username != draft.username
+            || saved.ssh_port != draft.ssh_port
+        {
+            return Vec::new();
+        }
+        let Some(cache) = self.native_cache.get(&draft.id) else {
+            return Vec::new();
+        };
+        let names = if let Some(snapshot) = &cache.snapshot {
+            eligible_instance_names(&snapshot.inventory.instances)
+        } else {
+            cache
+                .discovered_instances
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect()
+        };
+        names.into_iter().map(presentation_text).collect()
+    }
+
     pub(crate) fn reload_native_selected(&mut self, id: Uuid) {
         self.current_summary = None;
         self.current_peers.clear();
@@ -794,6 +839,7 @@ impl App {
         self.config_lines.clear();
         self.rendered_config.clear();
         self.native_view = None;
+        self.peer_route_view = None;
         self.config_rm_name = None;
         self.config_routemap = None;
         self.config_pl_name = None;
@@ -2006,11 +2052,21 @@ mod tests {
     }
 
     #[test]
-    fn mikrotik_cache_blank_exported_scope_is_discovery_only() {
+    fn mikrotik_cache_ambiguous_blank_scope_clears_monitoring_and_pending_view() {
         let (mut app, mut rx) = app();
+        app.current_tab = ActiveTab::Config;
         for blank in ["", "  "] {
             app.routers[0].mikrotik_instance = Some(blank.into());
             app.all_routers[0].mikrotik_instance = Some(blank.into());
+            for _ in 0..2 {
+                app.request_native_refresh(Uuid::nil());
+                let request = take_native_requests(&mut rx)[0].0;
+                let mut snapshot = documented_snapshot();
+                snapshot.request = request;
+                app.handle_native_data(Uuid::nil(), request, NativeDiscovery::Snapshot(snapshot));
+            }
+            assert!(app.pending_native_view.is_some());
+            assert_eq!(app.editor_mikrotik_instances(&app.routers[0]), vec!["blue"]);
             app.request_native_refresh(Uuid::nil());
             let FetchRequest::RefreshMikroTik {
                 request, instance, ..
@@ -2026,7 +2082,7 @@ mod tests {
                     router_id: Uuid::nil(),
                     registration: documented_registration(),
                     request,
-                    names: vec!["blue".into()],
+                    names: vec!["blue".into(), "green".into()],
                 },
             );
             assert_eq!(
@@ -2034,9 +2090,62 @@ mod tests {
                     .discovered_instances
                     .as_ref()
                     .unwrap(),
-                &vec!["blue".to_owned()]
+                &vec!["blue".to_owned(), "green".to_owned()]
+            );
+            assert!(app.pending_native_view.is_none());
+            assert!(app.current_summary.is_none());
+            assert!(!app.has_pending_update);
+            assert!(!app.bgp_cache.contains_key(&Uuid::nil()));
+            assert_eq!(
+                app.editor_mikrotik_instances(&app.routers[0]),
+                vec!["blue", "green"]
             );
         }
+    }
+
+    #[test]
+    fn mikrotik_editor_probes_unsaved_destination_and_requires_confirmation() {
+        use crossterm::event::KeyCode;
+
+        let (mut app, mut rx) = app();
+        app.editor_start_add();
+        let draft = app.editor_draft.as_mut().unwrap();
+        draft.hostname = "new.example".into();
+        draft.username = "test-user".into();
+        app.editor_field = 5;
+        app.editor_buf = "MikroTik".into();
+        app.editor_commit_and_advance();
+        assert_eq!(app.editor_field, 7);
+        let FetchRequest::ProbeMikroTikEditor(request, config) = rx.try_recv().unwrap() else {
+            panic!("draft discovery request");
+        };
+        assert_eq!(config.hostname, "new.example");
+        assert_eq!(config.username, "test-user");
+        assert_eq!(app.editor_instance_request, Some(request));
+        app.editor_commit_and_advance();
+        assert!(app.editor_draft.is_some());
+        app.editor_instance_request = None;
+        app.editor_instances = Some(Ok((true, vec![])));
+        app.editor_offer_instance_creation();
+        for c in "65001 192.0.2.1".chars() {
+            app.editor_instance_creation_key(KeyCode::Char(c));
+        }
+        app.editor_instance_creation_key(KeyCode::Enter);
+        assert!(rx.try_recv().is_err());
+        app.editor_instance_creation_key(KeyCode::Enter);
+        let FetchRequest::CreateMikroTikDefaultInstance {
+            config,
+            asn,
+            router_id,
+            ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("confirmed default creation");
+        };
+        assert_eq!(config.hostname, "new.example");
+        assert_eq!(asn, 65001);
+        assert_eq!(router_id.to_string(), "192.0.2.1");
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
@@ -2062,6 +2171,17 @@ mod tests {
             );
             assert_eq!(app.editor_buf, name);
         }
+        for (vendor, field) in [(RouterVendor::MikroTik, 7), (RouterVendor::FortiGate, 6)] {
+            app.editor_buf = vendor.to_string();
+            app.editor_commit_and_advance();
+            assert_eq!(app.editor_field, field);
+            app.editor_commit_and_retreat();
+            assert_eq!(app.editor_field, 5);
+        }
+        app.editor_buf = RouterVendor::Cisco.to_string();
+        app.editor_commit_and_advance();
+        assert!(matches!(app.editor_mode, crate::app::EditorMode::Browse));
+
         let mut config = RouterConfig {
             vendor: RouterVendor::MikroTik,
             vdom: Some("root".into()),

@@ -255,8 +255,9 @@ impl NativeMenu {
                 "/routing/filter/rule/print as-value detail",
                 &[".id", "chain", "rule", "comment", "disabled", "inactive"],
             ),
+            // Local BGP output networks and interface rows have no BGP session.
             Self::Routes => (
-                "/routing/route/print as-value detail where routing-table=\"main\"",
+                "/routing/route/print as-value detail where bgp and routing-table=\"main\"",
                 ROUTE_FIELDS,
             ),
             Self::Advertisements => (
@@ -382,6 +383,23 @@ fn instance_eligible(instance: &NativeRecord) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn eligible_instance_names(instances: &[NativeRecord]) -> Vec<&str> {
+    let mut names: Vec<_> = instances
+        .iter()
+        .filter(|row| instance_eligible(row).is_ok())
+        .filter_map(|row| text(row, "name"))
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+pub(crate) fn automatic_instance<'a>(names: &[&'a str]) -> Option<&'a str> {
+    match names {
+        [only] => Some(*only),
+        _ => names.iter().copied().find(|&name| name == "default"),
+    }
 }
 
 fn validate_selected<'a>(inv: &'a NativeInventory, selected: &str) -> Result<&'a NativeRecord> {
@@ -805,6 +823,71 @@ async fn required_records<E: NativeExecutor>(
     records(execute(io, request, menu).await?).context("cannot decode native inventory")
 }
 
+async fn installed_version<E: NativeExecutor>(io: &E, request: Uuid) -> Result<String> {
+    let version = execute(io, request, NativeMenu::Version).await?;
+    let version = version
+        .as_str()
+        .context("native installed version is unavailable")?;
+    require_target_version(version)?;
+    Ok(version.to_owned())
+}
+
+pub(super) async fn editor_instances<E: NativeExecutor>(
+    io: &E,
+    request: Uuid,
+) -> Result<(bool, Vec<String>)> {
+    installed_version(io, request).await?;
+    let instances = required_records(io, request, NativeMenu::Instances).await?;
+    validate_records(&instances, &["name"], &["name"])?;
+    let empty = instances.is_empty();
+    let names = eligible_instance_names(&instances)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    Ok((empty, names))
+}
+
+pub(super) async fn create_default_instance<E: NativeExecutor>(
+    io: &E,
+    request: Uuid,
+    asn: u32,
+    router_id: std::net::Ipv4Addr,
+) -> Result<()> {
+    ensure!(
+        asn != 0 && !router_id.is_unspecified(),
+        "invalid BGP instance settings"
+    );
+    installed_version(io, request).await?;
+    let correlation = ros_string(&request.to_string());
+    let script = format!(
+        r#":local mtcreated false; :if ([:len [/routing/bgp/instance/find]] = 0) do={{ /routing/bgp/instance/add name=default as={asn} router-id={router_id} routing-table=main; :set mtcreated true }}; :local mtresult {{"request"={correlation};"ok"=true;"data"=$mtcreated}}; :put [:serialize value=$mtresult to=json options=json.no-string-conversion]"#
+    );
+    let command = NativeCommand::checked(
+        request,
+        "instance.create-default",
+        NativeCommandKind::Mutation,
+        script,
+    )?;
+    ensure!(
+        io.exec(command).await? == json!(true),
+        "BGP instance inventory changed"
+    );
+    let rows = required_records(io, request, NativeMenu::Instances).await?;
+    validate_records(&rows, &["name"], &["name"])?;
+    let instance = rows
+        .iter()
+        .find(|row| text(row, "name") == Some("default"))
+        .context("created BGP instance not found")?;
+    instance_eligible(instance)?;
+    ensure!(
+        instance.props.get("as").and_then(self::asn) == Some(asn)
+            && text(instance, "routing-table") == Some("main")
+            && text(instance, "router-id").and_then(|id| id.parse().ok()) == Some(router_id),
+        "created BGP instance settings could not be verified"
+    );
+    Ok(())
+}
+
 async fn references<E: NativeExecutor>(
     io: &E,
     request: Uuid,
@@ -969,13 +1052,8 @@ async fn fetch_native_inner<E: NativeExecutor>(
     instance: Option<&str>,
     read_routes: bool,
 ) -> Result<NativeDiscovery> {
-    let version = execute(io, request, NativeMenu::Version).await?;
-    let version = version
-        .as_str()
-        .context("native installed version is unavailable")?;
-    require_target_version(version)?; // No routing query before exact validation.
     let mut inventory = NativeInventory {
-        version: version.into(),
+        version: installed_version(io, request).await?,
         instances: required_records(io, request, NativeMenu::Instances).await?,
         connections: Vec::new(),
         templates: Vec::new(),
@@ -985,21 +1063,20 @@ async fn fetch_native_inner<E: NativeExecutor>(
         known_other_protocol_chains: BTreeSet::new(),
     };
     validate_records(&inventory.instances, &["name"], &["name"])?;
-    let Some(instance) = instance.filter(|instance| !instance.trim().is_empty()) else {
-        let mut names = inventory
-            .instances
-            .iter()
-            .filter(|row| instance_eligible(row).is_ok())
-            .map(|row| required_text(row, "name").map(str::to_owned))
-            .collect::<Result<Vec<_>>>()?;
-        names.sort();
+    let names = eligible_instance_names(&inventory.instances);
+    let Some(instance) = instance
+        .filter(|instance| !instance.trim().is_empty())
+        .or_else(|| automatic_instance(&names))
+        .map(str::to_owned)
+    else {
         return Ok(NativeDiscovery::Instances {
             router_id: registration.router_id,
             registration: registration.clone(),
             request,
-            names,
+            names: names.into_iter().map(str::to_owned).collect(),
         });
     };
+    let instance = instance.as_str();
     validate_selected(&inventory, instance)?;
     inventory.connections = required_records(io, request, NativeMenu::Connections).await?;
     let mut complete = true;
@@ -1729,6 +1806,11 @@ mod tests {
             "remote.address":"192.0.2.9", "local.address":"192.0.2.1", "remote.as":65001}),
         ));
         for data in [
+            json!([
+                route("peer-a-1", "main"),
+                {".id":"*F3", "bgp":true, "routing-table":"main",
+                 "dst-address":"192.0.2.0/24", "afi":"ip"}
+            ]),
             json!([route("orphan", "main")]),
             json!([
             route("peer-a-1","main"), {".id":"*F2", "bgp.session":"orphan", "routing-table":"main"}]),
@@ -1793,6 +1875,9 @@ mod tests {
                 "projection drops {field}"
             );
         }
+        assert!(script.contains(
+            r#"/routing/route/print as-value detail where bgp and routing-table="main""#
+        ));
         let command = native_read_command(Uuid::nil(), NativeMenu::Routes).unwrap();
         assert_eq!(command.kind, crate::ssh::NativeCommandKind::Read);
     }
@@ -2131,9 +2216,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mikrotik_discovery_blank_is_only_actual_eligible_candidates() {
+    async fn mikrotik_discovery_blank_lists_ambiguous_eligible_candidates() {
         let mut inv = documented_inventory();
         inv.instances.extend([
+            record(json!({".id":"*15", "name":"green"})),
             record(json!({".id":"*12", "name":"red", "routing-table":"customer"})),
             record(json!({".id":"*13", "name":"off", "disabled":true})),
             record(json!({".id":"*14", "name":"unknown", "inactive":"?"})),
@@ -2160,11 +2246,85 @@ mod tests {
             else {
                 panic!("discovery only");
             };
-            assert_eq!(names, vec!["blue"]);
+            assert_eq!(names, vec!["blue", "green"]);
             assert_eq!(router_id, Uuid::nil());
             assert_eq!(registration, documented_registration());
             assert_eq!(request, Uuid::from_u128(7));
             assert_eq!(io.seen_labels(), vec!["version", "instances"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn mikrotik_editor_distinguishes_empty_ineligible_and_failed_reads() {
+        for (rows, expected) in [
+            (json!([]), (true, vec![])),
+            (
+                json!([{".id":"*1","name":"red","routing-table":"red"}]),
+                (false, vec![]),
+            ),
+            (
+                json!([{".id":"*1","name":"blue"}]),
+                (false, vec!["blue".to_owned()]),
+            ),
+        ] {
+            let io = TranscriptExecutor::new(vec![Reply::Data(json!("7.24.7")), Reply::Data(rows)]);
+            assert_eq!(editor_instances(&io, Uuid::nil()).await.unwrap(), expected);
+            assert_eq!(io.seen_labels(), vec!["version", "instances"]);
+            assert_eq!(io.mutation_attempts(), 0);
+        }
+        let io =
+            TranscriptExecutor::new(vec![Reply::Data(json!("7.24.7")), Reply::Data(json!(null))]);
+        assert!(editor_instances(&io, Uuid::nil()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn mikrotik_editor_creates_default_only_when_empty_and_verifies_settings() {
+        use std::net::Ipv4Addr;
+
+        let request = Uuid::new_v4();
+        let router_id = Ipv4Addr::new(192, 0, 2, 1);
+        let good = json!([{".id":"*1","name":"default","routing-table":"main","as":"65001","router-id":"192.0.2.1"}]);
+        for (created, rows, success) in [
+            (false, json!([]), false),
+            (true, json!([]), false),
+            (true, good, true),
+        ] {
+            let mut replies = vec![Reply::Data(json!("7.24.7")), Reply::Data(json!(created))];
+            if created {
+                replies.push(Reply::Data(rows));
+            }
+            let io = TranscriptExecutor::new(replies);
+            assert_eq!(
+                create_default_instance(&io, request, 65001, router_id)
+                    .await
+                    .is_ok(),
+                success
+            );
+            assert_eq!(io.mutation_attempts(), 1);
+            assert_eq!(io.seen_labels().len(), if created { 3 } else { 2 });
+        }
+        let io = TranscriptExecutor::new(vec![Reply::Data(json!("7.24.6"))]);
+        assert!(create_default_instance(&io, request, 65001, router_id)
+            .await
+            .is_err());
+        assert_eq!(io.mutation_attempts(), 0);
+    }
+
+    #[tokio::test]
+    async fn mikrotik_discovery_blank_monitors_default_or_sole_eligible_instance() {
+        for name in ["blue", "default"] {
+            let mut inv = documented_inventory();
+            if name == "default" {
+                inv.instances
+                    .push(record(json!({".id":"*12", "name":"default"})));
+            }
+            let io = TranscriptExecutor::new(replies(&inv, Some(Reply::Data(json!([])))));
+            let found = fetch_native(&io, &documented_registration(), Uuid::nil(), None)
+                .await
+                .unwrap();
+            assert!(
+                matches!(found, NativeDiscovery::Snapshot(snapshot) if snapshot.instance == name)
+            );
         }
     }
 
