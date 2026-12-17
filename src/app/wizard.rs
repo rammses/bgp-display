@@ -10,6 +10,9 @@ impl App {
             self.open_native_create();
             return;
         }
+        if self.reject_legacy_management() {
+            return;
+        }
         self.wizard_mode = WizardMode::NeighborCreate;
         self.wizard_step = WizardStep::Fields;
         self.wizard_field = 0;
@@ -23,6 +26,9 @@ impl App {
     pub fn wizard_open_edit(&mut self, peer_ip: String) {
         if self.is_native_selected() {
             self.open_native_edit();
+            return;
+        }
+        if self.reject_legacy_management() {
             return;
         }
         let router_id = self.selected_router().map(|r| r.id);
@@ -93,6 +99,9 @@ impl App {
             self.open_native_delete();
             return;
         }
+        if self.reject_legacy_management() {
+            return;
+        }
         self.wizard_mode = WizardMode::NeighborDelete(peer_ip.clone());
         self.wizard_step = WizardStep::Review;
         self.wizard_error = None;
@@ -141,7 +150,7 @@ impl App {
     }
 
     pub fn execute_rollback(&mut self, idx: usize) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         if idx >= self.config_history.len() {
@@ -154,6 +163,14 @@ impl App {
             .any(|r| r.id == entry.router_id && r.vendor == RouterVendor::MikroTik)
         {
             self.set_status("MikroTik native management unavailable — rollback rejected");
+            return;
+        }
+        if self
+            .all_routers
+            .iter()
+            .any(|router| router.id == entry.router_id && router.vendor == RouterVendor::Comware)
+        {
+            self.set_status("Comware configuration is read-only");
             return;
         }
         if !entry.is_replayable() {
@@ -173,7 +190,7 @@ impl App {
     }
 
     pub fn wizard_generate_preview(&mut self) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         if let Some(draft) = &self.wizard_draft {
@@ -228,7 +245,7 @@ impl App {
     }
 
     pub fn wizard_apply(&mut self) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         if self.wizard_preview.is_empty() {

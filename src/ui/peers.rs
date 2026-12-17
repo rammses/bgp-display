@@ -65,18 +65,34 @@ fn draw_peer_table(f: &mut Frame, app: &mut App, area: Rect) {
         .map(|r| r.name.clone())
         .unwrap_or_else(|| "—".into());
 
-    let header = Row::new(vec![
-        Cell::from("Neighbor").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("Remote AS").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("Type").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("State").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("Uptime").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("Pfx/Rx").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("Pfx/Tx").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("RM-In").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("RM-Out").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("Description").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-    ])
+    let comware = app.is_comware_selected();
+    let columns = if comware {
+        &[
+            "VPN instance",
+            "Family",
+            "Neighbor",
+            "Remote AS",
+            "State",
+            "Uptime",
+            "Pfx/Rx",
+        ][..]
+    } else {
+        &[
+            "Neighbor",
+            "Remote AS",
+            "Type",
+            "State",
+            "Uptime",
+            "Pfx/Rx",
+            "Pfx/Tx",
+            "RM-In",
+            "RM-Out",
+            "Description",
+        ][..]
+    };
+    let header = Row::new(columns.iter().map(|&label| {
+        Cell::from(label).style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD))
+    }))
     .height(1)
     .style(Style::default().add_modifier(Modifier::UNDERLINED));
 
@@ -93,8 +109,30 @@ fn draw_peer_table(f: &mut Frame, app: &mut App, area: Rect) {
                 Style::default().fg(C_EBGP)
             };
 
+            if comware {
+                let scope = match &peer.key {
+                    Some(crate::bgp::PeerKey::Comware { scope, .. }) => Some(scope),
+                    _ => None,
+                };
+                return Row::new([
+                    Cell::from(
+                        scope
+                            .map_or("—", |scope| {
+                                scope.vpn_instance.as_deref().unwrap_or("(public)")
+                            })
+                            .to_owned(),
+                    ),
+                    Cell::from(scope.map_or("—", |scope| scope.family.label())),
+                    Cell::from(peer.neighbor_ip.clone()),
+                    Cell::from(crate::bgp::known_text(peer.remote_as)),
+                    peer_state_cell(&peer.state),
+                    Cell::from(peer.uptime.as_deref().unwrap_or("—").to_owned()),
+                    Cell::from(fmt_num(peer.prefixes_received)),
+                ])
+                .height(1);
+            }
             Row::new(vec![
-                Cell::from(peer.neighbor_ip.to_string()),
+                Cell::from(peer.neighbor_ip.clone()),
                 Cell::from(crate::bgp::known_text(peer.remote_as)),
                 Cell::from(peer.session_type().to_string()).style(type_style),
                 peer_state_cell(&peer.state),
@@ -117,18 +155,30 @@ fn draw_peer_table(f: &mut Frame, app: &mut App, area: Rect) {
         format!(" BGP Peers: {} ({} peers) ", router_name, total)
     };
 
-    let widths = [
-        Constraint::Length(16),
-        Constraint::Length(9),
-        Constraint::Length(7),
-        Constraint::Length(12),
-        Constraint::Length(10),
-        Constraint::Length(7),
-        Constraint::Length(7),
-        Constraint::Length(20),
-        Constraint::Length(20),
-        Constraint::Min(16),
-    ];
+    let widths = if comware {
+        &[
+            Constraint::Length(14),
+            Constraint::Length(6),
+            Constraint::Min(15),
+            Constraint::Length(10),
+            Constraint::Length(12),
+            Constraint::Length(9),
+            Constraint::Length(7),
+        ][..]
+    } else {
+        &[
+            Constraint::Length(16),
+            Constraint::Length(9),
+            Constraint::Length(7),
+            Constraint::Length(12),
+            Constraint::Length(10),
+            Constraint::Length(7),
+            Constraint::Length(7),
+            Constraint::Length(20),
+            Constraint::Length(20),
+            Constraint::Min(16),
+        ][..]
+    };
 
     let table = Table::new(rows, widths)
         .header(header)
@@ -168,7 +218,7 @@ fn draw_peer_detail(f: &mut Frame, app: &App, area: Rect) {
 
         vec![
             Line::from(vec![
-                kv("  Neighbor   ", p.neighbor_ip.to_string()),
+                kv("  Neighbor   ", p.display_name().into_owned()),
                 Span::raw("   "),
                 kv("Session ", p.session_type().to_string()),
                 Span::styled(
@@ -331,7 +381,7 @@ fn draw_peer_detail(f: &mut Frame, app: &App, area: Rect) {
     let title = selected
         .and_then(|i| app.peer_indices.get(i))
         .and_then(|&idx| app.current_peers.get(idx))
-        .map(|p| format!(" Peer Detail: {} ", p.neighbor_ip))
+        .map(|p| format!(" Peer Detail: {} ", p.display_name()))
         .unwrap_or_else(|| " Peer Detail ".into());
 
     let para = Paragraph::new(lines).block(

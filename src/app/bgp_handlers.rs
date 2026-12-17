@@ -6,6 +6,40 @@ use crate::router::ConnectionStatus;
 use uuid::Uuid;
 
 impl App {
+    pub(crate) fn invalidate_comware(&mut self, id: Uuid) {
+        self.comware_refresh_pending.remove(&id);
+        self.bgp_cache.remove(&id);
+        self.peer_state_history
+            .retain(|(router_id, _), _| *router_id != id);
+    }
+
+    pub(crate) fn handle_comware_refresh(
+        &mut self,
+        id: Uuid,
+        request: Uuid,
+        result: Result<Box<crate::router::comware::ComwareSnapshot>, String>,
+    ) {
+        if self.comware_refresh_pending.get(&id) != Some(&request) {
+            return;
+        }
+        self.comware_refresh_pending.remove(&id);
+        if !self.is_comware_router(id) {
+            return;
+        }
+        match result {
+            Ok(snapshot) => {
+                let crate::router::comware::ComwareSnapshot {
+                    summary,
+                    routes,
+                    rendered,
+                } = *snapshot;
+                self.handle_bgp_data(id, summary, rendered);
+                self.handle_route_data(id, routes);
+            }
+            Err(error) => self.handle_bgp_error(id, error),
+        }
+    }
+
     /// Called when a BGP fetch succeeds.
     pub fn handle_bgp_data(&mut self, id: Uuid, summary: BgpSummary, rendered: String) {
         if self
@@ -75,7 +109,7 @@ impl App {
                             && new_state == crate::bgp::BgpState::Established;
                         state_changes.push((
                             new_peer.identity(),
-                            new_peer.neighbor_ip.clone(),
+                            new_peer.display_name().into_owned(),
                             old_state.to_string(),
                             new_state.to_string(),
                             is_down,
@@ -284,5 +318,73 @@ impl App {
             self.config_routemap = None;
             self.routemap_fetch_queued = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod comware_tests {
+    use super::*;
+    use crate::{
+        config::AppConfig,
+        db::RouterDb,
+        router::{comware::ComwareSnapshot, RouterConfig, RouterVendor},
+    };
+
+    #[test]
+    fn comware_full_refresh_disregards_replies_queued_before_an_endpoint_edit() {
+        let router = RouterConfig {
+            vendor: RouterVendor::Comware,
+            ..Default::default()
+        };
+        let id = router.id;
+        let mut app = App::new(
+            AppConfig {
+                routers: vec![router.clone()],
+                ..Default::default()
+            },
+            RouterDb::in_memory().unwrap(),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_fetch_tx(tx);
+        app.request_refresh_selected();
+        let FetchRequest::RefreshComware(old_router, old) = rx.try_recv().unwrap() else {
+            panic!("expected Comware refresh");
+        };
+        assert_eq!(old_router, router);
+        app.request_refresh_selected();
+        assert!(rx.try_recv().is_err());
+
+        let replacement = RouterConfig {
+            hostname: "192.0.2.3".into(),
+            ..router
+        };
+        app.editor_draft = Some(replacement.clone());
+        app.editor_field = 5;
+        app.editor_buf = "Comware".into();
+        app.editor_commit_and_advance();
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            FetchRequest::UpdateNativeRegistration(router) if router == replacement
+        ));
+        let FetchRequest::RefreshComware(current_router, current) = rx.try_recv().unwrap() else {
+            panic!("expected refresh for the replacement");
+        };
+        assert_eq!(current_router, replacement);
+        assert_ne!(old, current);
+
+        let snapshot = |rendered: &str| {
+            Box::new(ComwareSnapshot {
+                summary: crate::bgp::parse_bgp_summary(""),
+                routes: Vec::new(),
+                rendered: rendered.into(),
+            })
+        };
+        app.handle_comware_refresh(id, old, Ok(snapshot("old endpoint")));
+        app.handle_comware_refresh(id, old, Err("old endpoint failure".into()));
+        assert!(!app.bgp_cache.contains_key(&id));
+        assert_eq!(app.comware_refresh_pending.get(&id), Some(&current));
+        app.handle_comware_refresh(id, current, Ok(snapshot("current endpoint")));
+        assert_eq!(app.bgp_cache[&id].config, "current endpoint");
+        assert!(!app.comware_refresh_pending.contains_key(&id));
     }
 }

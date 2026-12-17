@@ -35,13 +35,16 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
         (main_area, None)
     };
 
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
-        .split(content_area);
-
-    draw_config_list(f, app, cols[0]);
-    draw_right_panel(f, app, cols[1]);
+    if app.is_comware_selected() {
+        draw_config_list(f, app, content_area);
+    } else {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
+            .split(content_area);
+        draw_config_list(f, app, cols[0]);
+        draw_right_panel(f, app, cols[1]);
+    }
 
     if let Some(fa) = filter_area {
         draw_filter_bar(
@@ -109,14 +112,19 @@ fn draw_config_list(f: &mut Frame, app: &mut App, area: Rect) {
             .collect()
     };
 
+    let section = if app.is_comware_selected() {
+        "BGP Overview"
+    } else {
+        "BGP Config"
+    };
     let title = if use_filter {
         format!(
-            " BGP Config: {router_name} ({}/{}) ",
+            " {section}: {router_name} ({}/{}) ",
             app.config_indices.len(),
             app.config_lines.len()
         )
     } else {
-        format!(" BGP Config: {router_name} ")
+        format!(" {section}: {router_name} ")
     };
 
     let list = List::new(items)

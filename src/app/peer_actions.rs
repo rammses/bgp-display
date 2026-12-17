@@ -1,5 +1,5 @@
 use crate::bgp::{BgpRoute, NeighborDraft};
-use crate::events::FetchRequest;
+use crate::events::{FetchRequest, PeerRouteRequest};
 use ratatui::widgets::TableState;
 use std::net::IpAddr;
 use uuid::Uuid;
@@ -12,6 +12,9 @@ impl App {
     pub fn toggle_peer_shutdown(&mut self) {
         if self.is_native_selected() {
             self.open_native_admin();
+            return;
+        }
+        if self.reject_legacy_management() {
             return;
         }
         let peer_ip = match self
@@ -73,7 +76,7 @@ impl App {
     // ── Clone neighbor to another router ─────────────────────────────────────
 
     pub fn start_clone_peer(&mut self) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         let router_id = match self.selected_router() {
@@ -151,7 +154,7 @@ impl App {
     }
 
     pub fn execute_clone(&mut self) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         let draft = match self.clone_draft.take() {
@@ -171,6 +174,11 @@ impl App {
         };
         if target_router.vendor == crate::router::RouterVendor::MikroTik {
             self.set_status("Clone into MikroTik unavailable — native-only management");
+            return;
+        }
+
+        if target_router.vendor == crate::router::RouterVendor::Comware {
+            self.set_status("Comware configuration is read-only");
             return;
         }
 
@@ -241,17 +249,27 @@ impl App {
             self.open_native_peer_routes(dir);
             return;
         }
-        let ip = match self
+        let Some(router_id) = self.selected_router().map(|router| router.id) else {
+            return;
+        };
+        let Some(peer) = self
             .peer_table_state
             .selected()
             .and_then(|i| self.peer_indices.get(i))
             .and_then(|&idx| self.current_peers.get(idx))
-        {
-            Some(p) => p.neighbor_ip.clone(),
-            None => return,
+        else {
+            return;
         };
+        let request = PeerRouteRequest {
+            router_id,
+            id: Uuid::new_v4(),
+            key: peer.identity(),
+            direction: dir,
+        };
+        let label = peer.display_name().into_owned();
         self.peer_route_view = Some(PeerRouteView {
-            peer_ip: ip.clone(),
+            peer_ip: label.clone(),
+            request: Some(request.clone()),
             direction: dir,
             routes: None,
             error: None,
@@ -259,8 +277,8 @@ impl App {
             native_source: None,
         });
         self.peer_route_table_state = TableState::default();
-        self.request_peer_routes_fetch(ip.clone(), dir);
-        self.set_status(format!("Fetching {} routes for {}…", dir.label(), ip));
+        self.send_fetch(FetchRequest::FetchPeerRoutes(request));
+        self.set_status(format!("Fetching {} routes for {label}…", dir.label()));
     }
 
     pub fn close_peer_route_view(&mut self) {
@@ -270,100 +288,81 @@ impl App {
 
     /// Toggle between Received and Advertised in the drill-down view.
     pub fn toggle_peer_route_direction(&mut self) {
-        if self.is_native_selected() {
-            if let Some(view) = &self.peer_route_view {
-                let direction = view.direction.toggle();
+        if let Some(view) = self.peer_route_view.as_mut() {
+            view.direction = view.direction.toggle();
+            self.refresh_peer_route_view();
+        }
+    }
+
+    pub(crate) fn refresh_peer_route_view(&mut self) {
+        let Some(view) = self.peer_route_view.as_mut() else {
+            return;
+        };
+        let direction = view.direction;
+        let Some(request) = view.request.as_mut() else {
+            if self.is_native_selected() {
                 self.open_native_peer_routes(direction);
             }
             return;
-        }
-        let (ip, dir) = match self.peer_route_view.as_mut() {
-            Some(view) => {
-                view.direction = view.direction.toggle();
-                view.routes = None;
-                view.error = None;
-                (view.peer_ip.clone(), view.direction)
-            }
-            None => return,
         };
+        request.id = Uuid::new_v4();
+        request.direction = direction;
+        let request = request.clone();
+        let label = view.peer_ip.clone();
+        view.routes = None;
+        view.error = None;
         self.peer_route_table_state = TableState::default();
-        self.request_peer_routes_fetch(ip.clone(), dir);
-        self.set_status(format!("Fetching {} routes for {}…", dir.label(), ip));
-    }
-
-    pub(crate) fn request_peer_routes_fetch(
-        &mut self,
-        ip: String,
-        dir: crate::bgp::PeerRouteDirection,
-    ) {
-        if self.is_native_selected() {
-            self.open_native_peer_routes(dir);
-            return;
-        }
-        let Some(router) = self.selected_router() else {
-            return;
-        };
-        self.send_fetch(FetchRequest::FetchPeerRoutes {
-            router_id: router.id,
-            ip,
-            dir,
-        });
+        self.send_fetch(FetchRequest::FetchPeerRoutes(request));
+        self.set_status(format!(
+            "Fetching {} routes for {label}…",
+            direction.label()
+        ));
     }
 
     /// Called when per-peer routes arrive from the background task.
-    pub fn handle_peer_routes(
-        &mut self,
-        _id: Uuid,
-        ip: String,
-        dir: crate::bgp::PeerRouteDirection,
-        routes: Vec<BgpRoute>,
-    ) {
-        if self.is_native_selected() {
+    pub fn handle_peer_routes(&mut self, request: PeerRouteRequest, routes: Vec<BgpRoute>) {
+        if self.selected_router().map(|r| r.id) != Some(request.router_id) {
             return;
         }
+        let Some(view) = self
+            .peer_route_view
+            .as_mut()
+            .filter(|view| view.request.as_ref() == Some(&request))
+        else {
+            return;
+        };
         let count = routes.len();
-        if let Some(view) = self.peer_route_view.as_mut() {
-            if view.peer_ip == ip && view.direction == dir {
-                view.routes = Some(routes);
-                view.error = None;
-            } else {
-                return;
-            }
-        } else {
-            return;
-        }
+        let label = view.peer_ip.clone();
+        view.routes = Some(routes);
+        view.error = None;
         if count > 0 {
             self.peer_route_table_state.select(Some(0));
         }
         self.set_status(format!(
-            "{} {} routes for {}",
+            "{} {} routes for {label}",
             count,
-            dir.label().to_lowercase(),
-            ip
+            request.direction.label().to_lowercase(),
         ));
     }
 
     /// Called when a per-peer routes fetch fails.
-    pub fn handle_peer_routes_error(
-        &mut self,
-        _id: Uuid,
-        ip: String,
-        dir: crate::bgp::PeerRouteDirection,
-        err: String,
-    ) {
-        if self.is_native_selected() {
+    pub fn handle_peer_routes_error(&mut self, request: PeerRouteRequest, error: String) {
+        if self.selected_router().map(|r| r.id) != Some(request.router_id) {
             return;
         }
-        if let Some(view) = self.peer_route_view.as_mut() {
-            if view.peer_ip == ip && view.direction == dir {
-                view.error = Some(err.clone());
-                view.routes = Some(vec![]);
-            }
-        }
-        tracing::warn!(peer = %ip, direction = %dir.label(), error = %err, "peer routes fetch failed");
+        let Some(view) = self
+            .peer_route_view
+            .as_mut()
+            .filter(|view| view.request.as_ref() == Some(&request))
+        else {
+            return;
+        };
+        let label = view.peer_ip.clone();
+        view.error = Some(error.clone());
+        view.routes = Some(Vec::new());
         self.conn_log(format!(
-            "Peer routes error {ip}: {}",
-            super::truncate_error(&err, 60)
+            "Peer routes error {label}: {}",
+            super::truncate_error(&error, 60)
         ));
     }
 
@@ -396,6 +395,10 @@ impl App {
         let Some(router) = self.selected_router() else {
             return;
         };
+        if self.is_comware_selected() {
+            self.set_status("Comware MTU probes are unavailable");
+            return;
+        }
         self.send_fetch(FetchRequest::FetchMtu {
             router_id: router.id,
             target,
@@ -603,6 +606,84 @@ mod security_tests {
         assert_eq!(
             app.current_peers[0].mtu_probe,
             Some(MtuProbeState::Failed("matching failure".into()))
+        );
+    }
+}
+
+#[cfg(test)]
+mod comware_tests {
+    use super::*;
+    use crate::bgp::{ComwareFamily, ComwareScope, PeerKey, PeerRouteDirection};
+    use crate::config::AppConfig;
+    use crate::router::{RouterConfig, RouterVendor};
+
+    #[test]
+    fn peer_route_results_match_the_original_router_vrf_family_and_request() {
+        let router = RouterConfig {
+            vendor: RouterVendor::Comware,
+            ..Default::default()
+        };
+        let mut app = App::new(
+            AppConfig {
+                routers: vec![router],
+                ..Default::default()
+            },
+            crate::db::RouterDb::in_memory().unwrap(),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_fetch_tx(tx);
+        let peer = crate::bgp::parse_bgp_summary(
+            "BGP router identifier 192.0.2.1, local AS number 65000\n192.0.2.2 4 65001 10 20 1 0 0 00:01:00 3",
+        )
+        .peers
+        .remove(0);
+        app.current_peers = ["Blue", "Red"]
+            .into_iter()
+            .map(|vpn| {
+                let mut peer = peer.clone();
+                peer.key = Some(PeerKey::Comware {
+                    scope: ComwareScope {
+                        vpn_instance: Some(vpn.into()),
+                        family: ComwareFamily::Ipv4,
+                    },
+                    address: "192.0.2.2".parse().unwrap(),
+                });
+                peer
+            })
+            .collect();
+        app.update_peer_filter();
+        app.open_peer_route_view(PeerRouteDirection::Received);
+        let FetchRequest::FetchPeerRoutes(blue) = rx.try_recv().unwrap() else {
+            panic!("expected Blue request");
+        };
+        app.peer_table_state.select(Some(1));
+        app.open_peer_route_view(PeerRouteDirection::Received);
+        let FetchRequest::FetchPeerRoutes(red) = rx.try_recv().unwrap() else {
+            panic!("expected Red request");
+        };
+
+        app.handle_peer_routes(blue.clone(), Vec::new());
+        app.handle_peer_routes_error(blue, "Blue failure".into());
+        let mut other_router = red.clone();
+        other_router.router_id = Uuid::new_v4();
+        app.handle_peer_routes(other_router, Vec::new());
+        let view = app.peer_route_view.as_ref().unwrap();
+        assert!(view.routes.is_none());
+        assert!(view.error.is_none());
+
+        app.peer_table_state.select(Some(0));
+        app.toggle_peer_route_direction();
+        let FetchRequest::FetchPeerRoutes(advertised) = rx.try_recv().unwrap() else {
+            panic!("expected advertised request");
+        };
+        assert_eq!(advertised.key, red.key);
+        assert_eq!(advertised.direction, PeerRouteDirection::Advertised);
+        app.handle_peer_routes_error(red, "stale received response".into());
+        assert!(app.peer_route_view.as_ref().unwrap().error.is_none());
+        app.handle_peer_routes(advertised, Vec::new());
+        assert_eq!(
+            app.peer_route_view.as_ref().unwrap().routes,
+            Some(Vec::new())
         );
     }
 }

@@ -17,6 +17,12 @@ pub enum AppEvent {
     PingResult(Uuid, Option<std::time::Duration>),
     /// BGP summary fetched successfully (includes pre-rendered config stanza).
     BgpData(Uuid, Box<crate::bgp::BgpSummary>, String),
+    /// Comware refresh completion correlated to the saved router's current request.
+    ComwareRefresh(
+        Uuid,
+        Uuid,
+        Result<Box<crate::router::comware::ComwareSnapshot>, String>,
+    ),
     /// BGP fetch failed for a router.
     BgpError(Uuid, String),
     NativeData(Uuid, Uuid, Box<crate::router::mikrotik::NativeDiscovery>),
@@ -33,14 +39,9 @@ pub enum AppEvent {
     /// Route-map detail (entries + expanded prefix/community lists) fetched.
     RouteMapDetail(Uuid, Box<crate::bgp::RouteMapDetail>),
     /// Per-peer routes fetched (received or advertised).
-    PeerRoutes(
-        Uuid,
-        String,
-        crate::bgp::PeerRouteDirection,
-        Vec<crate::bgp::BgpRoute>,
-    ),
+    PeerRoutes(PeerRouteRequest, Vec<crate::bgp::BgpRoute>),
     /// Per-peer routes fetch failed.
-    PeerRoutesError(Uuid, String, crate::bgp::PeerRouteDirection, String),
+    PeerRoutesError(PeerRouteRequest, String),
     /// Path-MTU probe result. The u16 is the max IP-frame size that succeeded (0 = all failed).
     MtuProbeResult(Uuid, IpAddr, u16),
     /// Path-MTU probe could not be executed (SSH error etc.).
@@ -102,6 +103,7 @@ pub enum FetchRequest {
     RemoveNativeRegistration(Uuid),
     /// Full BGP refresh for a single router (summary + routes).
     RefreshRouter(Uuid),
+    RefreshComware(crate::router::RouterConfig, Uuid),
     /// Refresh all connected routers (IDs supplied by caller).
     RefreshMany(Vec<Uuid>),
     /// Fetch route-map detail for a router.
@@ -110,11 +112,7 @@ pub enum FetchRequest {
         rm_name: String,
     },
     /// Fetch per-peer received/advertised routes.
-    FetchPeerRoutes {
-        router_id: Uuid,
-        ip: String,
-        dir: crate::bgp::PeerRouteDirection,
-    },
+    FetchPeerRoutes(PeerRouteRequest),
     /// Run a DF-bit MTU probe from a router to target.
     FetchMtu {
         router_id: Uuid,
@@ -137,6 +135,14 @@ pub enum FetchRequest {
         commands: Vec<String>,
         description: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerRouteRequest {
+    pub router_id: Uuid,
+    pub id: Uuid,
+    pub key: crate::bgp::PeerKey,
+    pub direction: crate::bgp::PeerRouteDirection,
 }
 
 // ─── Event Handler ────────────────────────────────────────────────────────────

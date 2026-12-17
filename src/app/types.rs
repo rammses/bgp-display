@@ -339,6 +339,7 @@ impl PingStats {
 
 pub struct PeerRouteView {
     pub peer_ip: String,
+    pub request: Option<crate::events::PeerRouteRequest>,
     pub direction: crate::bgp::PeerRouteDirection,
     pub routes: Option<Vec<BgpRoute>>,
     pub error: Option<String>,

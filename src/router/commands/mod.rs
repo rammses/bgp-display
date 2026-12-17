@@ -29,7 +29,7 @@ pub fn create_neighbor_commands(
         RouterVendor::Cumulus => cumulus::cumulus_create(draft, &names),
         RouterVendor::FortiGate => fortigate::fortigate_create(draft, &names),
         RouterVendor::A10 => a10::a10_create(draft, local_as, &names),
-        RouterVendor::MikroTik => vec![], // Native-only; caller must reject.
+        RouterVendor::MikroTik | RouterVendor::Comware => vec![],
     }
 }
 
@@ -45,7 +45,7 @@ pub fn delete_neighbor_commands(
     let ip = neighbor_ip.to_string();
 
     match vendor {
-        RouterVendor::MikroTik => vec![],
+        RouterVendor::MikroTik | RouterVendor::Comware => vec![],
         RouterVendor::Cisco
         | RouterVendor::PfSense
         | RouterVendor::CitrixVpx
@@ -109,7 +109,7 @@ pub fn routemap_save_commands(
         RouterVendor::Cumulus => cumulus::cumulus_routemap_save(name, entries),
         RouterVendor::FortiGate => fortigate::fortigate_routemap_save(name, entries),
         RouterVendor::A10 => a10::a10_routemap_save(name, entries),
-        RouterVendor::MikroTik => vec![],
+        RouterVendor::MikroTik | RouterVendor::Comware => vec![],
     }
 }
 
@@ -128,7 +128,7 @@ pub fn prefixlist_save_commands(
         RouterVendor::Cumulus => cumulus::cumulus_prefixlist_save(name, entries),
         RouterVendor::FortiGate => fortigate::fortigate_prefixlist_save(name, entries),
         RouterVendor::A10 => a10::a10_prefixlist_save(name, entries),
-        RouterVendor::MikroTik => vec![],
+        RouterVendor::MikroTik | RouterVendor::Comware => vec![],
     }
 }
 
@@ -147,7 +147,7 @@ pub fn communitylist_save_commands(
         RouterVendor::Cumulus => cumulus::cumulus_communitylist_save(name, entries),
         RouterVendor::FortiGate => fortigate::fortigate_communitylist_save(name, entries),
         RouterVendor::A10 => a10::a10_communitylist_save(name, entries),
-        RouterVendor::MikroTik => vec![],
+        RouterVendor::MikroTik | RouterVendor::Comware => vec![],
     }
 }
 
@@ -156,7 +156,7 @@ pub fn communitylist_save_commands(
 pub fn shutdown_neighbor_commands(vendor: &RouterVendor, ip: &str, local_as: u32) -> Vec<String> {
     let ip = ip.to_string();
     match vendor {
-        RouterVendor::MikroTik => vec![],
+        RouterVendor::MikroTik | RouterVendor::Comware => vec![],
         RouterVendor::Cisco
         | RouterVendor::PfSense
         | RouterVendor::CitrixVpx
@@ -192,7 +192,7 @@ pub fn no_shutdown_neighbor_commands(
 ) -> Vec<String> {
     let ip = ip.to_string();
     match vendor {
-        RouterVendor::MikroTik => vec![],
+        RouterVendor::MikroTik | RouterVendor::Comware => vec![],
         RouterVendor::Cisco
         | RouterVendor::PfSense
         | RouterVendor::CitrixVpx

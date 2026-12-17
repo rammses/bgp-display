@@ -205,6 +205,7 @@ fn mock_atl_peers(local_as: u32) -> Vec<BgpPeer> {
 fn mock_atl_routes() -> Vec<BgpRoute> {
     vec![
         BgpRoute {
+            scope: None,
             status:      Some(RouteStatus::BestExternal),
             native_flags: None,
             as_path_raw: None,
@@ -218,6 +219,7 @@ fn mock_atl_routes() -> Vec<BgpRoute> {
             communities: Some(vec!["174:1000".into()]),
         },
         BgpRoute {
+            scope: None,
             status:      Some(RouteStatus::BestExternal),
             native_flags: None,
             as_path_raw: None,
@@ -231,6 +233,7 @@ fn mock_atl_routes() -> Vec<BgpRoute> {
             communities: Some(vec![]),
         },
         BgpRoute {
+            scope: None,
             status:      Some(RouteStatus::Valid),
             native_flags: None,
             as_path_raw: None,
@@ -244,6 +247,7 @@ fn mock_atl_routes() -> Vec<BgpRoute> {
             communities: Some(vec!["3356:100".into()]),
         },
         BgpRoute {
+            scope: None,
             status:      Some(RouteStatus::BestExternal),
             native_flags: None,
             as_path_raw: None,
@@ -257,6 +261,7 @@ fn mock_atl_routes() -> Vec<BgpRoute> {
             communities: Some(vec![]),
         },
         BgpRoute {
+            scope: None,
             status:      Some(RouteStatus::BestExternal),
             native_flags: None,
             as_path_raw: None,
@@ -270,6 +275,7 @@ fn mock_atl_routes() -> Vec<BgpRoute> {
             communities: Some(vec!["65001:100".into()]),
         },
         BgpRoute {
+            scope: None,
             status:      Some(RouteStatus::BestExternal),
             native_flags: None,
             as_path_raw: None,
@@ -355,6 +361,7 @@ fn mock_nyc_peers(local_as: u32) -> Vec<BgpPeer> {
 fn mock_nyc_routes() -> Vec<BgpRoute> {
     vec![
         BgpRoute {
+            scope: None,
             status:      Some(RouteStatus::BestExternal),
             native_flags: None,
             as_path_raw: None,
@@ -368,6 +375,7 @@ fn mock_nyc_routes() -> Vec<BgpRoute> {
             communities: Some(vec![]),
         },
         BgpRoute {
+            scope: None,
             status:      Some(RouteStatus::BestExternal),
             native_flags: None,
             as_path_raw: None,
@@ -453,6 +461,7 @@ fn mock_edge_peers(local_as: u32) -> Vec<BgpPeer> {
 fn mock_edge_routes() -> Vec<BgpRoute> {
     vec![
         BgpRoute {
+            scope: None,
             status:      Some(RouteStatus::BestExternal),
             native_flags: None,
             as_path_raw: None,

@@ -53,6 +53,10 @@ impl App {
                     self.send_fetch(FetchRequest::RemoveNativeRegistration(id));
                 }
                 let removed = self.routers.remove(idx);
+                if removed.vendor == RouterVendor::Comware {
+                    self.invalidate_comware(removed.id);
+                    self.send_fetch(FetchRequest::RemoveNativeRegistration(removed.id));
+                }
                 self.router_status.remove(&removed.id);
                 if let Some(pos) = self.all_routers.iter().position(|r| r.id == removed.id) {
                     self.all_routers.remove(pos);
@@ -252,8 +256,16 @@ impl App {
                     .all_routers
                     .iter()
                     .any(|r| r.id == draft.id && r.vendor == RouterVendor::MikroTik);
+            let comware_involved = draft.vendor == RouterVendor::Comware
+                || self
+                    .all_routers
+                    .iter()
+                    .any(|r| r.id == draft.id && r.vendor == RouterVendor::Comware);
             if native_involved {
                 self.invalidate_native(draft.id);
+            }
+            if comware_involved {
+                self.invalidate_comware(draft.id);
             }
             let name = draft.name.clone();
             if let Some(pos) = self.routers.iter().position(|r| r.id == draft.id) {
@@ -273,7 +285,7 @@ impl App {
                 }
                 self.conn_log(format!("Router '{name}' added"));
             }
-            if native_involved {
+            if native_involved || comware_involved {
                 self.send_fetch(FetchRequest::UpdateNativeRegistration(draft.clone()));
                 self.request_refresh_ids(vec![draft.id]);
                 if self.selected_router().is_some_and(|r| r.id == draft.id) {

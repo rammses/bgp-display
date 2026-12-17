@@ -265,6 +265,16 @@ impl SshSessionManager {
             .insert(router.id, RegisteredSession::new(router));
     }
 
+    pub(crate) async fn register_comware_if_missing(&self, router: &RouterConfig) {
+        if router.vendor == RouterVendor::Comware {
+            self.sessions
+                .write()
+                .await
+                .entry(router.id)
+                .or_insert_with(|| RegisteredSession::new(router.clone()));
+        }
+    }
+
     pub async fn unregister_router(&self, id: Uuid) {
         tracing::info!(id = %id, "unregistering router from SSH manager");
         self.sessions.write().await.remove(&id);
@@ -434,7 +444,17 @@ impl SshSessionManager {
 
     async fn legacy_probe(cfg: &RouterConfig, health: bool) -> Result<()> {
         if !health {
-            Self::exec_cmd(cfg, "echo ok").await?;
+            if cfg.vendor == RouterVendor::Comware {
+                let output = Self::exec_piped(
+                    cfg,
+                    crate::router::comware::VERSION_SCRIPT,
+                    Duration::from_secs(15),
+                )
+                .await?;
+                crate::router::comware::detect_version(&output)?;
+            } else {
+                Self::exec_cmd(cfg, "echo ok").await?;
+            }
             return Ok(());
         }
         // Legacy mux-check command/options/auth remain unchanged.
@@ -811,7 +831,11 @@ impl SshSessionManager {
         let mut args: Vec<&str> = vec![
             "-p",
             &port_str,
-            "-T",
+            if cfg.vendor == RouterVendor::Comware {
+                "-tt"
+            } else {
+                "-T"
+            },
             "-o",
             "ConnectTimeout=5",
             "-o",
@@ -835,6 +859,9 @@ impl SshSessionManager {
         }
 
         cmd.args(&args).arg(&target);
+        if cfg.vendor == RouterVendor::Comware {
+            cmd.env("TERM", "dumb").kill_on_drop(true);
+        }
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());

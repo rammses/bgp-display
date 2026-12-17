@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::net::IpAddr;
 
 // ─── BGP Session State ────────────────────────────────────────────────────────
@@ -143,11 +144,57 @@ pub enum MtuProbeState {
 
 // ─── BGP Peer ─────────────────────────────────────────────────────────────────
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ComwareFamily {
+    Ipv4,
+    Ipv6,
+}
+
+impl ComwareFamily {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ipv4 => "IPv4",
+            Self::Ipv6 => "IPv6",
+        }
+    }
+
+    pub fn cli_name(self) -> &'static str {
+        match self {
+            Self::Ipv4 => "ipv4",
+            Self::Ipv6 => "ipv6",
+        }
+    }
+}
+
+/// The public table has no VPN instance name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ComwareScope {
+    pub vpn_instance: Option<String>,
+    pub family: ComwareFamily,
+}
+
+impl std::fmt::Display for ComwareScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.vpn_instance.as_deref().unwrap_or("(public)");
+        write!(f, "{name} / {}", self.family.label())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PeerKey {
     Legacy(String),
-    RouterOsConnection { instance: String, name: String },
-    RouterOsSession { instance: String, id: String },
+    RouterOsConnection {
+        instance: String,
+        name: String,
+    },
+    RouterOsSession {
+        instance: String,
+        id: String,
+    },
+    Comware {
+        scope: ComwareScope,
+        address: IpAddr,
+    },
 }
 
 pub fn known_text<T: std::fmt::Display>(value: Option<T>) -> String {
@@ -199,6 +246,15 @@ impl BgpPeer {
             .unwrap_or_else(|| PeerKey::Legacy(self.neighbor_ip.clone()))
     }
 
+    pub fn display_name(&self) -> Cow<'_, str> {
+        match &self.key {
+            Some(PeerKey::Comware { scope, .. }) => {
+                Cow::Owned(format!("{} [{scope}]", self.neighbor_ip))
+            }
+            _ => Cow::Borrowed(&self.neighbor_ip),
+        }
+    }
+
     pub fn session_type(&self) -> &'static str {
         match (self.remote_as, self.local_as) {
             (Some(remote), Some(local)) if remote == local => "iBGP",
@@ -225,6 +281,8 @@ impl BgpPeer {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BgpRoute {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ComwareScope>,
     pub status: Option<RouteStatus>,
     #[serde(default)]
     pub native_flags: Option<String>,

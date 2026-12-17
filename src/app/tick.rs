@@ -100,6 +100,8 @@ impl App {
             let id = router.id;
             if router.vendor == crate::router::RouterVendor::MikroTik {
                 self.request_native_refresh(id);
+            } else if router.vendor == crate::router::RouterVendor::Comware {
+                self.request_comware_refresh(id);
             } else {
                 self.send_fetch(FetchRequest::RefreshRouter(id));
             }
@@ -159,12 +161,32 @@ impl App {
                 .any(|r| r.id == id && r.vendor == crate::router::RouterVendor::MikroTik)
             {
                 self.request_native_refresh(id);
+            } else if self.is_comware_router(id) {
+                self.request_comware_refresh(id);
             } else {
                 legacy.push(id);
             }
         }
         if !legacy.is_empty() {
             self.send_fetch(FetchRequest::RefreshMany(legacy));
+        }
+    }
+
+    fn request_comware_refresh(&mut self, id: Uuid) {
+        if self.comware_refresh_pending.contains_key(&id) {
+            return;
+        }
+        let Some(router) = self.all_routers.iter().find(|router| router.id == id) else {
+            return;
+        };
+        let request = Uuid::new_v4();
+        if let Some(tx) = &self.fetch_tx {
+            if tx
+                .send(FetchRequest::RefreshComware(router.clone(), request))
+                .is_ok()
+            {
+                self.comware_refresh_pending.insert(id, request);
+            }
         }
     }
 
@@ -226,6 +248,8 @@ impl App {
                 .any(|r| r.id == id && r.vendor == crate::router::RouterVendor::MikroTik)
             {
                 self.request_native_refresh_automatic(id);
+            } else if self.is_comware_router(id) {
+                self.request_comware_refresh(id);
             } else {
                 self.send_fetch(FetchRequest::RefreshRouter(id));
             }

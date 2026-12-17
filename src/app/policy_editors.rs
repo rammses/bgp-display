@@ -7,7 +7,7 @@ impl App {
     // ── Route-map editor helpers ──────────────────────────────────────────────
 
     pub fn open_routemap_editor(&mut self, name: &str) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         let router_id = match self.selected_router() {
@@ -30,7 +30,7 @@ impl App {
     }
 
     pub fn rm_editor_generate_preview(&mut self) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         let vendor = self
@@ -52,7 +52,7 @@ impl App {
     // ── Prefix-list editor helpers ────────────────────────────────────────────
 
     pub fn open_prefixlist_editor(&mut self, name: &str) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         let router_id = match self.selected_router() {
@@ -82,7 +82,7 @@ impl App {
     }
 
     pub fn pl_editor_generate_preview(&mut self) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         // Validate all entries before generating commands
@@ -113,7 +113,7 @@ impl App {
     // ── Community-list editor helpers ─────────────────────────────────────────
 
     pub fn open_communitylist_editor(&mut self, name: &str) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         let router_id = match self.selected_router() {
@@ -154,7 +154,7 @@ impl App {
     }
 
     pub fn cl_editor_generate_preview(&mut self) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         for (i, entry) in self.cl_editor_entries.iter().enumerate() {

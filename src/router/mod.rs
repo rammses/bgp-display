@@ -7,6 +7,7 @@ pub mod cisco;
 pub mod cisco_parsers;
 pub mod citrix;
 pub mod commands;
+pub mod comware;
 pub mod cumulus;
 pub mod fortigate;
 pub mod mikrotik;
@@ -86,6 +87,7 @@ pub enum RouterVendor {
     FortiGate,
     A10,
     MikroTik,
+    Comware,
 }
 
 impl RouterVendor {
@@ -99,6 +101,7 @@ impl RouterVendor {
             "fortigate" => Some(Self::FortiGate),
             "a10" => Some(Self::A10),
             "mikrotik" => Some(Self::MikroTik),
+            "comware" | "comware7" | "comware8" => Some(Self::Comware),
             _ => None,
         }
     }
@@ -115,6 +118,7 @@ impl std::fmt::Display for RouterVendor {
             RouterVendor::FortiGate => write!(f, "FortiGate"),
             RouterVendor::A10 => write!(f, "A10"),
             RouterVendor::MikroTik => write!(f, "MikroTik"),
+            RouterVendor::Comware => write!(f, "Comware"),
         }
     }
 }
@@ -209,6 +213,7 @@ pub enum RouterBackend {
     CitrixVpx(citrix::CitrixVpxBackend),
     PfSense(pfsense::PfSenseBackend),
     MikroTik(mikrotik::MikroTikBackend),
+    Comware(comware::ComwareBackend),
 }
 
 #[allow(dead_code)]
@@ -221,6 +226,7 @@ impl RouterBackend {
             RouterBackend::CitrixVpx(b) => b.status(),
             RouterBackend::PfSense(b) => b.status(),
             RouterBackend::MikroTik(b) => b.status(),
+            RouterBackend::Comware(b) => b.status(),
         }
     }
 
@@ -232,6 +238,7 @@ impl RouterBackend {
             RouterBackend::CitrixVpx(b) => b.connect().await,
             RouterBackend::PfSense(b) => b.connect().await,
             RouterBackend::MikroTik(b) => b.connect().await,
+            RouterBackend::Comware(b) => b.connect().await,
         }
     }
 
@@ -243,6 +250,10 @@ impl RouterBackend {
             RouterBackend::CitrixVpx(b) => b.disconnect().await,
             RouterBackend::PfSense(b) => b.disconnect().await,
             RouterBackend::MikroTik(b) => b.disconnect().await,
+            RouterBackend::Comware(b) => {
+                b.disconnect();
+                Ok(())
+            }
         }
     }
 
@@ -254,6 +265,7 @@ impl RouterBackend {
             RouterBackend::CitrixVpx(b) => b.refresh().await,
             RouterBackend::PfSense(b) => b.refresh().await,
             RouterBackend::MikroTik(_) => anyhow::bail!("MikroTik requires tracked native refresh"),
+            RouterBackend::Comware(b) => Ok(b.refresh().await?.summary),
         }
     }
 
@@ -265,6 +277,7 @@ impl RouterBackend {
             RouterBackend::CitrixVpx(b) => b.get_routes().await,
             RouterBackend::PfSense(b) => b.get_routes().await,
             RouterBackend::MikroTik(_) => anyhow::bail!("MikroTik requires scoped native routes"),
+            RouterBackend::Comware(b) => Ok(b.refresh().await?.routes),
         }
     }
 
@@ -276,6 +289,7 @@ impl RouterBackend {
             RouterBackend::CitrixVpx(b) => b.apply_config(config).await,
             RouterBackend::PfSense(b) => b.apply_config(config).await,
             RouterBackend::MikroTik(_) => anyhow::bail!("MikroTik native management unavailable"),
+            RouterBackend::Comware(_) => anyhow::bail!("Comware configuration is read-only"),
         }
     }
 }

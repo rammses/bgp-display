@@ -12,7 +12,7 @@ impl App {
                     return true;
                 }
                 let p = &self.current_peers[i];
-                p.neighbor_ip.to_string().contains(&filter)
+                p.display_name().to_lowercase().contains(&filter)
                     || crate::bgp::known_text(p.remote_as)
                         .to_lowercase()
                         .contains(&filter)
@@ -62,6 +62,9 @@ impl App {
                 }
                 let r = &self.current_routes[i];
                 r.network.to_lowercase().contains(&filter)
+                    || r.scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.to_string().to_lowercase().contains(&filter))
                     || r.next_hop.to_lowercase().contains(&filter)
                     || r.as_path_str().contains(&filter)
                     || r.communities

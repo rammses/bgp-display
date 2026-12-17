@@ -4,10 +4,11 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::bgp::PeerRouteDirection;
-use crate::events::{AppEvent, FetchRequest};
+use crate::bgp::{PeerKey, PeerRouteDirection};
+use crate::events::{AppEvent, FetchRequest, PeerRouteRequest};
 use crate::logging::thresholds;
 use crate::router::cisco::CiscoBackend;
+use crate::router::comware::ComwareBackend;
 use crate::router::RouterVendor;
 use crate::ssh::SshSessionManager;
 
@@ -40,6 +41,11 @@ pub async fn run_data_fetch_service(
             }
             ordinary => ordinary,
         };
+        if let FetchRequest::RefreshComware(config, _) = &req {
+            // Lazily register routers that were outside the startup project.
+            // Do this inline so an earlier read cannot undo a later removal.
+            ssh.register_comware_if_missing(config).await;
+        }
         let ssh = Arc::clone(&ssh);
         let tx = event_tx.clone();
         tokio::spawn(async move {
@@ -129,6 +135,10 @@ async fn handle_request(
             let result = native_peer_routes(&ssh, &request, &source).await;
             let _ = tx.send(AppEvent::NativeRoutes(request, result));
         }
+        FetchRequest::RefreshComware(config, request) => {
+            let result = refresh_comware(&ssh, &config).await;
+            let _ = tx.send(AppEvent::ComwareRefresh(config.id, request, result));
+        }
         FetchRequest::RefreshRouter(id) => {
             refresh_router(&ssh, &tx, id).await;
         }
@@ -146,8 +156,8 @@ async fn handle_request(
         FetchRequest::FetchRouteMap { router_id, rm_name } => {
             fetch_route_map(&ssh, &tx, router_id, &rm_name).await;
         }
-        FetchRequest::FetchPeerRoutes { router_id, ip, dir } => {
-            fetch_peer_routes(&ssh, &tx, router_id, ip, dir).await;
+        FetchRequest::FetchPeerRoutes(request) => {
+            fetch_peer_routes(&ssh, &tx, request).await;
         }
         FetchRequest::FetchMtu { router_id, target } => {
             fetch_mtu(&ssh, &tx, router_id, target).await;
@@ -315,6 +325,20 @@ fn publish_native_refresh_result(
 
 // ─── Vendor-dispatched operations ───────────────────────────────────────────
 
+async fn refresh_comware(
+    ssh: &Arc<SshSessionManager>,
+    cfg: &crate::router::RouterConfig,
+) -> Result<Box<crate::router::comware::ComwareSnapshot>, String> {
+    if cfg.vendor != RouterVendor::Comware || ssh.get_config(cfg.id).await.as_ref() != Some(cfg) {
+        return Err("Comware router registration changed".into());
+    }
+    let result = ComwareBackend::new(cfg, Arc::clone(ssh)).refresh().await;
+    result.map(Box::new).map_err(|error| {
+        tracing::warn!(router = %cfg.name, error = %format_args!("{error:#}"), "Comware refresh failed");
+        error.to_string()
+    })
+}
+
 async fn refresh_router(
     ssh: &Arc<SshSessionManager>,
     tx: &mpsc::UnboundedSender<AppEvent>,
@@ -333,6 +357,7 @@ async fn refresh_router(
 
     let result: anyhow::Result<(crate::bgp::BgpSummary, Vec<crate::bgp::BgpRoute>)> =
         match cfg.vendor {
+            RouterVendor::Comware => return,
             RouterVendor::MikroTik => {
                 let _ = tx.send(AppEvent::NativeError(
                     id,
@@ -480,7 +505,7 @@ async fn fetch_route_map(
     tracing::debug!(router = %cfg.name, route_map = %rm_name, "fetching route-map detail");
 
     let detail = match cfg.vendor {
-        RouterVendor::MikroTik => return,
+        RouterVendor::MikroTik | RouterVendor::Comware => return,
         RouterVendor::Cisco => {
             CiscoBackend::new(&cfg, Arc::clone(ssh))
                 .fetch_route_map_detail(rm_name)
@@ -539,24 +564,63 @@ async fn fetch_route_map(
 async fn fetch_peer_routes(
     ssh: &Arc<SshSessionManager>,
     tx: &mpsc::UnboundedSender<AppEvent>,
-    router_id: Uuid,
-    ip: String,
-    dir: PeerRouteDirection,
+    request: PeerRouteRequest,
 ) {
-    let cfg = match ssh.get_config(router_id).await {
-        Some(c) => c,
-        None => return,
+    let Some(cfg) = ssh.get_config(request.router_id).await else {
+        let _ = tx.send(AppEvent::PeerRoutesError(
+            request,
+            "Router no longer registered".into(),
+        ));
+        return;
     };
 
     let start = Instant::now();
-    tracing::debug!(router = %cfg.name, peer = %ip, direction = %dir.label(), "fetching peer routes");
+    let dir = request.direction;
+    let result = match (&cfg.vendor, &request.key) {
+        (RouterVendor::Comware, key @ PeerKey::Comware { .. }) => {
+            ComwareBackend::new(&cfg, Arc::clone(ssh))
+                .get_peer_routes(key, dir)
+                .await
+        }
+        (RouterVendor::Comware, _) | (_, PeerKey::Comware { .. }) => Err(anyhow::anyhow!(
+            "Comware peer routes require the original VPN and address family"
+        )),
+        (_, PeerKey::Legacy(ip)) => legacy_peer_routes(&cfg, ssh, ip, dir).await,
+        _ => Err(anyhow::anyhow!("MikroTik requires native peer identity")),
+    };
 
+    let elapsed_ms = start.elapsed().as_millis();
+    match result {
+        Ok(routes) => {
+            tracing::debug!(
+                router = %cfg.name, peer = ?request.key, direction = %dir.label(),
+                routes = routes.len(), elapsed_ms, "peer routes fetched"
+            );
+            let _ = tx.send(AppEvent::PeerRoutes(request, routes));
+        }
+        Err(error) => {
+            tracing::warn!(
+                router = %cfg.name, peer = ?request.key, direction = %dir.label(),
+                elapsed_ms, %error, "peer routes fetch failed"
+            );
+            let _ = tx.send(AppEvent::PeerRoutesError(request, error.to_string()));
+        }
+    }
+}
+
+async fn legacy_peer_routes(
+    cfg: &crate::router::RouterConfig,
+    ssh: &Arc<SshSessionManager>,
+    ip: &str,
+    dir: PeerRouteDirection,
+) -> anyhow::Result<Vec<crate::bgp::BgpRoute>> {
     let address = ip.parse::<IpAddr>();
-    let result = match cfg.vendor {
+    match cfg.vendor {
+        RouterVendor::Comware => Err(anyhow::anyhow!("Comware requires scoped peer identity")),
         RouterVendor::MikroTik => Err(anyhow::anyhow!("MikroTik requires native peer identity")),
         RouterVendor::Cisco => match address {
             Ok(ip) => {
-                CiscoBackend::new(&cfg, Arc::clone(ssh))
+                CiscoBackend::new(cfg, Arc::clone(ssh))
                     .get_peer_routes(ip, dir)
                     .await
             }
@@ -564,20 +628,20 @@ async fn fetch_peer_routes(
         },
         RouterVendor::VyOs => match address {
             Ok(ip) => {
-                crate::router::vyos::VyOsBackend::new(&cfg, Arc::clone(ssh))
+                crate::router::vyos::VyOsBackend::new(cfg, Arc::clone(ssh))
                     .get_peer_routes(ip, dir)
                     .await
             }
             Err(e) => Err(e.into()),
         },
         RouterVendor::Cumulus => {
-            crate::router::cumulus::CumulusBackend::new(&cfg, Arc::clone(ssh))
-                .get_peer_routes(&ip, dir)
+            crate::router::cumulus::CumulusBackend::new(cfg, Arc::clone(ssh))
+                .get_peer_routes(ip, dir)
                 .await
         }
         RouterVendor::CitrixVpx => match address {
             Ok(ip) => {
-                crate::router::citrix::CitrixVpxBackend::new(&cfg, Arc::clone(ssh))
+                crate::router::citrix::CitrixVpxBackend::new(cfg, Arc::clone(ssh))
                     .get_peer_routes(ip, dir)
                     .await
             }
@@ -585,7 +649,7 @@ async fn fetch_peer_routes(
         },
         RouterVendor::PfSense => match address {
             Ok(ip) => {
-                crate::router::pfsense::PfSenseBackend::new(&cfg, Arc::clone(ssh))
+                crate::router::pfsense::PfSenseBackend::new(cfg, Arc::clone(ssh))
                     .get_peer_routes(ip, dir)
                     .await
             }
@@ -593,7 +657,7 @@ async fn fetch_peer_routes(
         },
         RouterVendor::FortiGate => match address {
             Ok(ip) => {
-                crate::router::fortigate::FortiGateBackend::new(&cfg, Arc::clone(ssh))
+                crate::router::fortigate::FortiGateBackend::new(cfg, Arc::clone(ssh))
                     .get_peer_routes(ip, dir)
                     .await
             }
@@ -601,30 +665,12 @@ async fn fetch_peer_routes(
         },
         RouterVendor::A10 => match address {
             Ok(ip) => {
-                crate::router::a10::A10Backend::new(&cfg, Arc::clone(ssh))
+                crate::router::a10::A10Backend::new(cfg, Arc::clone(ssh))
                     .get_peer_routes(ip, dir)
                     .await
             }
             Err(e) => Err(e.into()),
         },
-    };
-
-    let elapsed_ms = start.elapsed().as_millis();
-    match result {
-        Ok(routes) => {
-            tracing::debug!(
-                router = %cfg.name, peer = %ip, direction = %dir.label(),
-                routes = routes.len(), elapsed_ms, "peer routes fetched"
-            );
-            let _ = tx.send(AppEvent::PeerRoutes(router_id, ip, dir, routes));
-        }
-        Err(e) => {
-            tracing::warn!(
-                router = %cfg.name, peer = %ip, direction = %dir.label(),
-                elapsed_ms, error = %e, "peer routes fetch failed"
-            );
-            let _ = tx.send(AppEvent::PeerRoutesError(router_id, ip, dir, e.to_string()));
-        }
     }
 }
 
@@ -643,6 +689,7 @@ async fn fetch_mtu(
     tracing::debug!(router = %cfg.name, target = %target, "running MTU probe");
 
     let result = match cfg.vendor {
+        RouterVendor::Comware => Err(anyhow::anyhow!("Comware requires a scoped MTU probe")),
         RouterVendor::MikroTik => Err(anyhow::anyhow!(
             "MikroTik MTU unavailable; no native probes"
         )),
@@ -728,6 +775,7 @@ async fn apply_config(
     );
 
     let result: anyhow::Result<()> = match cfg.vendor {
+        RouterVendor::Comware => Err(anyhow::anyhow!("Comware configuration is read-only")),
         RouterVendor::MikroTik => Err(anyhow::anyhow!(
             "MikroTik native management unavailable; raw CLI rejected"
         )),
@@ -828,7 +876,7 @@ async fn native_peer_routes(
 mod native_tests {
     use super::*;
     use crate::app::NativeRouteRequest;
-    use crate::bgp::PeerKey;
+    use crate::bgp::{PeerKey, PeerRouteDirection};
     use crate::router::mikrotik::{test_support::documented_snapshot, NativeRead};
 
     #[tokio::test]
@@ -1209,11 +1257,12 @@ mod native_tests {
         let ssh = SshSessionManager::new(&[config.clone()]);
         let (tx, mut rx) = mpsc::unbounded_channel();
         for request in [
-            FetchRequest::FetchPeerRoutes {
+            FetchRequest::FetchPeerRoutes(PeerRouteRequest {
                 router_id: config.id,
-                ip: "192.0.2.2".into(),
-                dir: PeerRouteDirection::Received,
-            },
+                key: PeerKey::Legacy("192.0.2.2".into()),
+                id: Uuid::new_v4(),
+                direction: PeerRouteDirection::Received,
+            }),
             FetchRequest::FetchMtu {
                 router_id: config.id,
                 target: "192.0.2.2".parse().unwrap(),
@@ -1234,7 +1283,7 @@ mod native_tests {
             handle_request(Arc::clone(&ssh), tx.clone(), request).await;
         }
         assert!(
-            matches!(rx.try_recv().unwrap(), AppEvent::PeerRoutesError(_, _, _, error) if error.contains("native peer"))
+            matches!(rx.try_recv().unwrap(), AppEvent::PeerRoutesError(_, error) if error.contains("native peer"))
         );
         assert!(
             matches!(rx.try_recv().unwrap(), AppEvent::MtuProbeError(_, _, error) if error.contains("unavailable"))

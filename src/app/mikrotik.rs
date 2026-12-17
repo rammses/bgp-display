@@ -126,6 +126,7 @@ pub(crate) fn project_native_routes(records: &[NativeRecord]) -> Result<Vec<BgpR
                     _ => None,
                 });
             Ok(BgpRoute {
+                scope: None,
                 status,
                 native_flags: Some(raw_record(record)),
                 network: presentation_text(network),
@@ -485,15 +486,6 @@ impl App {
         self.all_routers
             .iter()
             .any(|router| router.id == id && router.vendor == RouterVendor::MikroTik)
-    }
-
-    pub(crate) fn reject_native_management(&mut self) -> bool {
-        if self.is_native_selected() {
-            self.set_status("MikroTik: generic CLI/clone/policy/list/template editing unavailable; use native neighbor controls or Config chain ordered filter editing. Advertisements / MTU unavailable.");
-            true
-        } else {
-            false
-        }
     }
 
     pub fn request_native_refresh(&mut self, router_id: Uuid) {
@@ -901,6 +893,7 @@ impl App {
             .then(|| "Native advertisements unavailable (no retention or hidden probes)".into());
         self.peer_route_view = Some(PeerRouteView {
             peer_ip: peer.neighbor_ip.clone(),
+            request: None,
             direction,
             routes: None,
             error,
@@ -2233,6 +2226,7 @@ mod tests {
             "FortiGate",
             "A10",
             "MikroTik",
+            "Comware",
             "Cisco",
         ] {
             crate::app::handle_key(

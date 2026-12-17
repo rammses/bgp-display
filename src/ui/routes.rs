@@ -82,17 +82,34 @@ fn draw_route_table(f: &mut Frame, app: &mut App, area: Rect) {
         .map(|r| r.name.clone())
         .unwrap_or_else(|| "—".into());
 
-    let header = Row::new(vec![
-        Cell::from("St").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("Network").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("Next-Hop").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("LP").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("MED").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("Wt").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("AS Path").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("Org").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-        Cell::from("Communities").style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD)),
-    ])
+    let comware = app.is_comware_selected();
+    let columns = if comware {
+        &[
+            "St",
+            "VPN / Family",
+            "Network",
+            "Next-Hop",
+            "LP",
+            "MED",
+            "AS Path",
+            "Org",
+        ][..]
+    } else {
+        &[
+            "St",
+            "Network",
+            "Next-Hop",
+            "LP",
+            "MED",
+            "Wt",
+            "AS Path",
+            "Org",
+            "Communities",
+        ][..]
+    };
+    let header = Row::new(columns.iter().map(|&label| {
+        Cell::from(label).style(Style::default().fg(C_HEADER).add_modifier(Modifier::BOLD))
+    }))
     .height(1)
     .style(Style::default().add_modifier(Modifier::UNDERLINED));
 
@@ -101,36 +118,35 @@ fn draw_route_table(f: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .map(|&idx| {
             let route = &app.current_routes[idx];
-            Row::new(vec![
-                Cell::from(crate::bgp::known_text(route.status.as_ref()))
-                    .style(status_style(&route.status)),
+            let mut cells = vec![Cell::from(crate::bgp::known_text(route.status.as_ref()))
+                .style(status_style(&route.status))];
+            if comware {
+                cells.push(Cell::from(crate::bgp::known_text(route.scope.as_ref())));
+            }
+            cells.extend([
                 Cell::from(route.network.clone()),
                 Cell::from(route.next_hop.clone()),
-                Cell::from(
-                    route
-                        .local_pref
-                        .map(|lp| lp.to_string())
-                        .unwrap_or_else(|| "—".into()),
-                ),
-                Cell::from(
-                    route
-                        .metric
-                        .map(|m| m.to_string())
-                        .unwrap_or_else(|| "—".into()),
-                ),
-                Cell::from(crate::bgp::known_text(route.weight)),
+                Cell::from(crate::bgp::known_text(route.local_pref)),
+                Cell::from(crate::bgp::known_text(route.metric)),
+            ]);
+            if !comware {
+                cells.push(Cell::from(crate::bgp::known_text(route.weight)));
+            }
+            cells.extend([
                 Cell::from(route.as_path_str()),
                 Cell::from(crate::bgp::known_text(route.origin.as_ref()))
                     .style(origin_style(&route.origin)),
-                Cell::from(
+            ]);
+            if !comware {
+                cells.push(Cell::from(
                     route
                         .communities
                         .as_ref()
                         .map(|c| c.join(" "))
                         .unwrap_or_else(|| "N/A".into()),
-                ),
-            ])
-            .height(1)
+                ));
+            }
+            Row::new(cells).height(1)
         })
         .collect();
 
@@ -155,17 +171,30 @@ fn draw_route_table(f: &mut Frame, app: &mut App, area: Rect) {
         );
     }
 
-    let widths = [
-        Constraint::Length(3),
-        Constraint::Length(20),
-        Constraint::Length(16),
-        Constraint::Length(5),
-        Constraint::Length(5),
-        Constraint::Length(6),
-        Constraint::Min(20),
-        Constraint::Length(4),
-        Constraint::Min(16),
-    ];
+    let widths = if comware {
+        &[
+            Constraint::Length(3),
+            Constraint::Length(20),
+            Constraint::Length(18),
+            Constraint::Length(16),
+            Constraint::Length(5),
+            Constraint::Length(5),
+            Constraint::Min(6),
+            Constraint::Length(4),
+        ][..]
+    } else {
+        &[
+            Constraint::Length(3),
+            Constraint::Length(20),
+            Constraint::Length(16),
+            Constraint::Length(5),
+            Constraint::Length(5),
+            Constraint::Length(6),
+            Constraint::Min(20),
+            Constraint::Length(4),
+            Constraint::Min(16),
+        ][..]
+    };
 
     let table = Table::new(rows, widths)
         .header(header)
@@ -247,7 +276,10 @@ fn draw_route_detail(f: &mut Frame, app: &App, area: Rect) {
     }
 
     let title = route
-        .map(|r| format!(" Route Detail: {} ", r.network))
+        .map(|r| match &r.scope {
+            Some(scope) => format!(" Route Detail: {} [{scope}] ", r.network),
+            None => format!(" Route Detail: {} ", r.network),
+        })
         .unwrap_or_else(|| " Route Detail ".into());
 
     let para = Paragraph::new(lines).block(

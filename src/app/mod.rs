@@ -153,6 +153,7 @@ pub struct App {
     native_refresh_tick: u16,
     // Actual dispatched native reads, separate from the public cache/view DTOs.
     native_refresh_pending: HashMap<Uuid, Uuid>,
+    comware_refresh_pending: HashMap<Uuid, Uuid>,
 
     // Debounced route-map SSH fetch — set in on_config_nav(), drained once per tick
     routemap_fetch_queued: Option<String>,
@@ -347,6 +348,7 @@ impl App {
             bgp_refresh_tick: 0,
             native_refresh_tick: 0,
             native_refresh_pending: HashMap::new(),
+            comware_refresh_pending: HashMap::new(),
             routemap_fetch_queued: None,
             pending_bgp_update: None,
             pending_route_update: None,
@@ -445,6 +447,29 @@ impl App {
         self.fetch_tx = Some(tx);
     }
 
+    pub(crate) fn is_comware_router(&self, id: Uuid) -> bool {
+        self.all_routers
+            .iter()
+            .any(|r| r.id == id && r.vendor == RouterVendor::Comware)
+    }
+
+    pub(crate) fn is_comware_selected(&self) -> bool {
+        self.selected_router()
+            .is_some_and(|r| r.vendor == RouterVendor::Comware)
+    }
+
+    pub(crate) fn reject_legacy_management(&mut self) -> bool {
+        if self.is_comware_selected() {
+            self.set_status("Comware configuration is read-only");
+            true
+        } else if self.is_native_selected() {
+            self.set_status("MikroTik: generic CLI/clone/policy/list/template editing unavailable; use native neighbor controls or Config chain ordered filter editing. Advertisements / MTU unavailable.");
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn send_fetch(&self, req: FetchRequest) {
         if let Some(tx) = &self.fetch_tx {
             let _ = tx.send(req);
@@ -455,7 +480,7 @@ impl App {
 
     #[allow(dead_code)]
     pub fn apply_template_to_draft(&mut self, template_idx: usize) {
-        if self.reject_native_management() {
+        if self.reject_legacy_management() {
             return;
         }
         let template = match self.peer_templates.get(template_idx) {

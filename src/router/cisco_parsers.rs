@@ -251,6 +251,7 @@ pub(crate) fn parse_bgp_table(output: &str) -> Vec<BgpRoute> {
         };
 
         routes.push(BgpRoute {
+            scope: None,
             status: Some(status),
             native_flags: None,
             as_path_raw: None,

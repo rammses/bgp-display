@@ -121,9 +121,13 @@ async fn run_loop<B: ratatui::backend::Backend>(
             AppEvent::Tick => app.tick(),
             AppEvent::Resize => {}
             AppEvent::PingResult(id, reach) => app.handle_ping_result(id, reach),
-            AppEvent::BgpData(id, summary, rendered) => app.handle_bgp_data(id, *summary, rendered),
+            AppEvent::BgpData(id, summary, rendered) => {
+                if !app.is_comware_router(id) {
+                    app.handle_bgp_data(id, *summary, rendered);
+                }
+            }
             AppEvent::BgpError(id, err) => {
-                if !app.is_native_router(id) {
+                if !app.is_native_router(id) && !app.is_comware_router(id) {
                     app.handle_bgp_error(id, err);
                 }
             }
@@ -155,18 +159,21 @@ async fn run_loop<B: ratatui::backend::Backend>(
             }
             AppEvent::NativeRoutes(request, routes) => app.handle_native_routes(request, routes),
             AppEvent::MikroTikApplied(receipt) => app.handle_native_receipt(receipt),
-            AppEvent::RouteData(id, routes) => app.handle_route_data(id, routes),
+            AppEvent::ComwareRefresh(id, request, result) => {
+                app.handle_comware_refresh(id, request, result);
+            }
+            AppEvent::RouteData(id, routes) => {
+                if !app.is_comware_router(id) {
+                    app.handle_route_data(id, routes);
+                }
+            }
             AppEvent::RouteMapDetail(id, d) => {
                 if !app.is_native_router(id) {
                     app.handle_routemap_detail(id, *d);
                 }
             }
-            AppEvent::PeerRoutes(id, ip, dir, routes) => {
-                app.handle_peer_routes(id, ip, dir, routes)
-            }
-            AppEvent::PeerRoutesError(id, ip, dir, err) => {
-                app.handle_peer_routes_error(id, ip, dir, err)
-            }
+            AppEvent::PeerRoutes(request, routes) => app.handle_peer_routes(request, routes),
+            AppEvent::PeerRoutesError(request, err) => app.handle_peer_routes_error(request, err),
             AppEvent::MtuProbeResult(id, ip, max_bytes) => {
                 dispatch_mtu_outcome(app, id, ip, Ok(max_bytes))
             }
@@ -230,6 +237,7 @@ fn event_name(ev: &AppEvent) -> &'static str {
         AppEvent::Resize => "Resize",
         AppEvent::PingResult(..) => "PingResult",
         AppEvent::BgpData(..) => "BgpData",
+        AppEvent::ComwareRefresh(..) => "ComwareRefresh",
         AppEvent::BgpError(..) => "BgpError",
         AppEvent::NativeData(..) => "NativeData",
         AppEvent::NativeError(..) => "NativeError",

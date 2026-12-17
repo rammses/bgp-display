@@ -128,7 +128,8 @@ pub fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
                         RouterVendor::PfSense => RouterVendor::FortiGate,
                         RouterVendor::FortiGate => RouterVendor::A10,
                         RouterVendor::A10 => RouterVendor::MikroTik,
-                        RouterVendor::MikroTik => RouterVendor::Cisco,
+                        RouterVendor::MikroTik => RouterVendor::Comware,
+                        RouterVendor::Comware => RouterVendor::Cisco,
                     };
                     app.editor_buf = draft.vendor.to_string();
                 }
@@ -396,16 +397,7 @@ pub fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
                 app.toggle_peer_route_direction();
             }
             KeyCode::Char('r') | KeyCode::F(5) => {
-                let (ip, dir) = match app.peer_route_view.as_mut() {
-                    Some(view) => {
-                        view.routes = None;
-                        view.error = None;
-                        (view.peer_ip.clone(), view.direction)
-                    }
-                    None => return,
-                };
-                app.request_peer_routes_fetch(ip.clone(), dir);
-                app.set_status(format!("Refreshing {} routes for {}…", dir.label(), ip));
+                app.refresh_peer_route_view();
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 let len = app
@@ -669,6 +661,10 @@ pub fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
         KeyCode::Char('m') if app.current_tab == ActiveTab::Peers => {
             if app.is_native_selected() {
                 app.set_status("MikroTik MTU unavailable — no native probes");
+                return;
+            }
+            if app.is_comware_selected() {
+                app.set_status("Comware MTU probes are unavailable");
                 return;
             }
             if let Some(ip) = app

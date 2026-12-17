@@ -235,24 +235,28 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
 
     if app.current_tab == ActiveTab::Peers && app.peer_route_view.is_none() {
         keys.push(("Enter", "Peer routes"));
-        if !app.is_native_selected() {
-            keys.push(("m", "MTU probe"));
+        if !app.is_comware_selected() {
+            if !app.is_native_selected() {
+                keys.push(("m", "MTU probe"));
+            }
+            keys.push(("n", "New neighbor"));
+            keys.push(("e", "Edit"));
+            keys.push(("x", "Delete"));
         }
-        keys.push(("n", "New neighbor"));
-        keys.push(("e", "Edit"));
-        keys.push(("x", "Delete"));
         keys.push(("/", "Filter"));
     }
     if app.current_tab == ActiveTab::Config {
-        keys.push((
-            "e",
-            if app.is_native_selected() {
-                "Native neighbor / ordered filters (review)"
-            } else {
-                "Edit RM/PL"
-            },
-        ));
-        keys.push(("h", "History"));
+        if !app.is_comware_selected() {
+            keys.push((
+                "e",
+                if app.is_native_selected() {
+                    "Native neighbor / ordered filters (review)"
+                } else {
+                    "Edit RM/PL"
+                },
+            ));
+            keys.push(("h", "History"));
+        }
         keys.push(("/", "Filter"));
     }
     if app.current_tab == ActiveTab::Logs {
@@ -261,7 +265,7 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
     if app.current_tab == ActiveTab::ConnLog {
         keys.push(("/", "Filter"));
     }
-    if app.current_tab == ActiveTab::Dashboard {
+    if app.current_tab == ActiveTab::Dashboard && !app.is_comware_selected() {
         keys.push(("n", "New neighbor"));
     }
     keys.push(("?", "Help"));

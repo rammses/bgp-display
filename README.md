@@ -19,7 +19,7 @@
 - Encrypted credential storage (AES-256-GCM, Argon2id key derivation)
 - SSH via system OpenSSH with ControlMaster multiplexing
 
-**Supported routers:** Cisco IOS / IOS-XE · VyOS 1.5 (FRRouting) · Cumulus Linux 5.x · Citrix VPX · pfSense · FortiGate (with VDOM) · A10 Networks ADC · MikroTik RouterOS **7.24.7** (live read and edit-preview testing)
+**Supported routers:** Cisco IOS / IOS-XE · VyOS 1.5 (FRRouting) · Cumulus Linux 5.x · Citrix VPX · pfSense · FortiGate (with VDOM) · A10 Networks ADC · MikroTik RouterOS **7.24.7** (live read and edit-preview testing) · H3C / HPE Comware (read-only BGP)
 
 ---
 
@@ -66,6 +66,17 @@ You will be prompted for an **encryption passphrase**. This protects the router 
 After unlocking, press **`6`** to open the **Routers** tab and add your first router. See [HELP.md](HELP.md) for a full walkthrough of every tab and shortcut.
 
 ---
+
+### Comware routers
+
+Choose **Comware** in the router editor. The app reads the software major from
+`display version` and discovers VPN instances automatically. Peers and routes
+in the default BGP process are scoped by VPN instance and IPv4 or IPv6 unicast
+family. The Peers tab offers received and advertised routes for the selected
+peer and scope. Comware 8.x detection is covered by fixtures using the
+Comware 7 CLI. Live Comware 8.x compatibility still needs a device transcript.
+Configuration changes and MTU probes are unavailable. Link-local peers that
+require an interface identifier are outside the supported scope.
 
 ## Quick reference
 
